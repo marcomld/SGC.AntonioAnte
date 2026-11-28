@@ -28,10 +28,24 @@ namespace SGC.AntonioAnte.Infrastructure.Persistence
             _currentUserService = currentUserService;
         }
 
-        // Módulo 1: Seguridad
-        public DbSet<Auditoria> Auditorias => Set<Auditoria>();
-        public DbSet<Departamento> Departamentos => Set<Departamento>();
-        public DbSet<RecuperacionPassword> RecuperacionesPassword => Set<RecuperacionPassword>();
+        // =====================================================
+        // MÓDULO 1: SEGURIDAD
+        // =====================================================
+
+        public DbSet<Auditoria> Auditorias
+            => Set<Auditoria>();
+
+        public DbSet<Departamento> Departamentos
+            => Set<Departamento>();
+
+        public DbSet<RecuperacionPassword> RecuperacionesPassword
+            => Set<RecuperacionPassword>();
+
+        public DbSet<SesionUsuario> SesionesUsuario
+            => Set<SesionUsuario>();
+
+        public DbSet<RefreshTokenUtilizado> RefreshTokensUtilizados
+            => Set<RefreshTokenUtilizado>();
 
         // Módulo 2: Catastro
         public DbSet<TipoTenencia> TiposTenencia => Set<TipoTenencia>();
@@ -85,12 +99,21 @@ namespace SGC.AntonioAnte.Infrastructure.Persistence
 
             // 🔵 2. INTERCEPTOR DE DELTA TRACKING (Seguridad.Auditorias)
             var entradasRastreadas = ChangeTracker.Entries()
-                .Where(e => (e.State == EntityState.Added ||
-                             e.State == EntityState.Modified ||
-                             e.State == EntityState.Deleted)
-                            && e.Entity is not Auditoria
-                            && e.Entity is not RecuperacionPassword
-                            && !EsTablaInternaIdentity(e.Entity))
+                .Where(e =>
+                    (e.State == EntityState.Added ||
+                     e.State == EntityState.Modified ||
+                     e.State == EntityState.Deleted)
+
+                    // Excluir la propia tabla de auditoría.
+                    && e.Entity is not Auditoria
+
+                    // Excluir entidades con información sensible.
+                    && e.Entity is not RecuperacionPassword
+                    && e.Entity is not SesionUsuario
+                    && e.Entity is not RefreshTokenUtilizado
+
+                    // Excluir tablas internas de ASP.NET Core Identity.
+                    && !EsTablaInternaIdentity(e.Entity))
                 .ToList();
 
             var nuevasAuditorias = new List<Auditoria>();

@@ -819,6 +819,42 @@ namespace SGC.AntonioAnte.Infrastructure.Migrations
                     b.ToTable("RecuperacionesPassword", "Seguridad");
                 });
 
+            modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.RefreshTokenUtilizado", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("FechaExpiracion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("FechaUtilizacion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("SesionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FechaExpiracion")
+                        .HasDatabaseName("IX_RefreshTokensUtilizados_FechaExpiracion");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RefreshTokensUtilizados_TokenHash");
+
+                    b.HasIndex("SesionId", "FechaUtilizacion")
+                        .HasDatabaseName("IX_RefreshTokensUtilizados_Sesion_Fecha");
+
+                    b.ToTable("RefreshTokensUtilizados", "Seguridad");
+                });
+
             modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.Rol", b =>
                 {
                     b.Property<Guid>("Id")
@@ -850,6 +886,78 @@ namespace SGC.AntonioAnte.Infrastructure.Migrations
                         .HasFilter("[NormalizedName] IS NOT NULL");
 
                     b.ToTable("Roles", "Seguridad");
+                });
+
+            modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.SesionUsuario", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DireccionIp")
+                        .IsRequired()
+                        .HasMaxLength(45)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(45)");
+
+                    b.Property<DateTime>("FechaCreacion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("FechaExpiracion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("FechaRevocacion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("FechaUltimaRenovacion")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("MotivoRevocacion")
+                        .HasMaxLength(100)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("Navegador")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<bool>("Recordarme")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("RefreshTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<Guid>("UsuarioId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FechaExpiracion")
+                        .HasDatabaseName("IX_SesionesUsuario_FechaExpiracion");
+
+                    b.HasIndex("RefreshTokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("UX_SesionesUsuario_RefreshTokenHash");
+
+                    b.HasIndex("UsuarioId", "FechaRevocacion", "FechaExpiracion")
+                        .HasDatabaseName("IX_SesionesUsuario_Usuario_Estado_Expiracion");
+
+                    b.ToTable("SesionesUsuario", "Seguridad");
                 });
 
             modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.Usuario", b =>
@@ -1103,6 +1211,28 @@ namespace SGC.AntonioAnte.Infrastructure.Migrations
                     b.Navigation("Usuario");
                 });
 
+            modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.RefreshTokenUtilizado", b =>
+                {
+                    b.HasOne("SGC.AntonioAnte.Domain.Seguridad.Entities.SesionUsuario", "Sesion")
+                        .WithMany("RefreshTokensUtilizados")
+                        .HasForeignKey("SesionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Sesion");
+                });
+
+            modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.SesionUsuario", b =>
+                {
+                    b.HasOne("SGC.AntonioAnte.Domain.Seguridad.Entities.Usuario", "Usuario")
+                        .WithMany("Sesiones")
+                        .HasForeignKey("UsuarioId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Usuario");
+                });
+
             modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.Usuario", b =>
                 {
                     b.HasOne("SGC.AntonioAnte.Domain.Seguridad.Entities.Departamento", "Departamento")
@@ -1130,9 +1260,16 @@ namespace SGC.AntonioAnte.Infrastructure.Migrations
                     b.Navigation("Usuarios");
                 });
 
+            modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.SesionUsuario", b =>
+                {
+                    b.Navigation("RefreshTokensUtilizados");
+                });
+
             modelBuilder.Entity("SGC.AntonioAnte.Domain.Seguridad.Entities.Usuario", b =>
                 {
                     b.Navigation("Auditorias");
+
+                    b.Navigation("Sesiones");
                 });
 #pragma warning restore 612, 618
         }
