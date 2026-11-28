@@ -1,11 +1,15 @@
 ﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Settings;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Infrastructure.Persistence;
 using SGC.AntonioAnte.Infrastructure.Services.Seguridad;
@@ -14,7 +18,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.DataProtection;
 
 namespace SGC.AntonioAnte.Infrastructure
 {
@@ -22,6 +25,7 @@ namespace SGC.AntonioAnte.Infrastructure
     {
         public static IServiceCollection AddInfrastructureServices(this IServiceCollection services, IConfiguration configuration)
         {
+            services.AddSecuritySettings(configuration);
             // 1. Configuración del DbContext con SQL Server y Resiliencia
             services.AddDbContext<ApplicationDbContext>(options =>
                 options.UseSqlServer(
@@ -52,10 +56,6 @@ namespace SGC.AntonioAnte.Infrastructure
                 options.Password.RequiredLength = 8;
                 options.User.RequireUniqueEmail = true;
 
-                // Prevención de ataques de fuerza bruta
-                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
-                options.Lockout.MaxFailedAccessAttempts = 5;
-
                 // =========================================================================
                 // ARQUITECTURA: FORZAR TOKEN DE 6 DÍGITOS PARA RESTABLECER CONTRASEÑA
                 // =========================================================================
@@ -65,11 +65,29 @@ namespace SGC.AntonioAnte.Infrastructure
             .AddEntityFrameworkStores<ApplicationDbContext>()
             .AddDefaultTokenProviders();
 
+            services.AddOptions<IdentityOptions>()
+                .Configure<IOptions<LoginSecuritySettings>>(
+                    (identityOptions, securityOptions) =>
+                    {
+                        var settings = securityOptions.Value;
+
+                        identityOptions.Lockout.AllowedForNewUsers = true;
+
+                        identityOptions.Lockout.MaxFailedAccessAttempts =
+                            settings.MaxFailedAttempts;
+
+                        identityOptions.Lockout.DefaultLockoutTimeSpan =
+                            TimeSpan.FromMinutes(settings.LockoutMinutes);
+                    });
+
             // Configuración de tokens criptográficos de Identity.
-            services.Configure<DataProtectionTokenProviderOptions>(options =>
-            {
-                options.TokenLifespan = TimeSpan.FromMinutes(10);
-            });
+            services.AddOptions<DataProtectionTokenProviderOptions>()
+                .Configure<IOptions<PasswordRecoverySettings>>(
+                    (tokenOptions, recoveryOptions) =>
+                    {
+                        tokenOptions.TokenLifespan = TimeSpan.FromMinutes(
+                            recoveryOptions.Value.ResetTokenExpirationMinutes);
+                    });
 
             // Protección criptográfica de los códigos OTP almacenados.
             services.AddDataProtection();
@@ -100,6 +118,17 @@ namespace SGC.AntonioAnte.Infrastructure
             services.AddScoped<IApplicationDbContext>(provider => provider.GetRequiredService<ApplicationDbContext>());
 
             services.AddTransient<IEmailService, EmailService>();
+
+            // =====================================================
+            // SERVICIOS DE AUTENTICACIÓN Y SESIONES
+            // =====================================================
+
+            services.AddScoped<ITokenService, TokenService>();
+
+            services.AddScoped<ISesionTransactionExecutor,
+                SesionTransactionExecutor>();
+
+            services.AddScoped<ISesionService, SesionService>();
 
             return services;
         }
