@@ -1,4 +1,6 @@
-﻿using SGC.AntonioAnte.Application.Common.Interfaces;
+﻿using Microsoft.AspNetCore.Http;
+using SGC.AntonioAnte.Application.Common.Interfaces;
+using System;
 using System.Security.Claims;
 
 namespace SGC.AntonioAnte.API.Services
@@ -7,21 +9,58 @@ namespace SGC.AntonioAnte.API.Services
     {
         private readonly IHttpContextAccessor _httpContextAccessor;
 
-        public CurrentUserService(IHttpContextAccessor httpContextAccessor)
+        public CurrentUserService(
+            IHttpContextAccessor httpContextAccessor)
         {
             _httpContextAccessor = httpContextAccessor;
         }
 
-        // Si el usuario envió un JWT válido, aquí obtenemos su ID (el 'sub' claim)
-        public string? UsuarioId => _httpContextAccessor.HttpContext?.User?.FindFirstValue(ClaimTypes.NameIdentifier)
-                                 ?? _httpContextAccessor.HttpContext?.User?.FindFirstValue("sub");
+        private HttpContext? Contexto =>
+            _httpContextAccessor.HttpContext;
 
-        public Guid? UsuarioIdGuid => Guid.TryParse(UsuarioId, out var parsedGuid) ? parsedGuid : null;
+        public string? UsuarioId
+        {
+            get
+            {
+                var usuario = Contexto?.User;
 
-        // Obtenemos la IP real
-        public string IpAddress => _httpContextAccessor.HttpContext?.Connection?.RemoteIpAddress?.ToString() ?? "Desconocida";
+                if (usuario?.Identity?.IsAuthenticated != true)
+                    return null;
 
-        // Obtenemos el Navegador
-        public string UserAgent => _httpContextAccessor.HttpContext?.Request?.Headers["User-Agent"].ToString() ?? "Desconocido";
+                return usuario.FindFirstValue(
+                           ClaimTypes.NameIdentifier)
+                       ?? usuario.FindFirstValue("sub");
+            }
+        }
+
+        public Guid? UsuarioIdGuid =>
+            Guid.TryParse(UsuarioId, out var id)
+                ? id
+                : null;
+
+        public Guid? SesionId
+        {
+            get
+            {
+                var usuario = Contexto?.User;
+
+                if (usuario?.Identity?.IsAuthenticated != true)
+                    return null;
+
+                var claim = usuario.FindFirstValue("sid");
+
+                return Guid.TryParse(claim, out var id)
+                    ? id
+                    : null;
+            }
+        }
+
+        public string IpAddress =>
+            Contexto?.Connection.RemoteIpAddress?.ToString()
+                ?? string.Empty;
+
+        public string UserAgent =>
+            Contexto?.Request.Headers["User-Agent"].ToString()
+                ?? string.Empty;
     }
 }

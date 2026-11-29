@@ -8,10 +8,18 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
 {
     public class LoginResultadoDto
     {
-        public bool Exitoso { get; set; } = false;
+        public bool Exitoso { get; set; }
+
         public TokenResponseDto? Tokens { get; set; }
-        public bool CuentaBloqueada { get; set; } = false;
-        public int SegundosRestantes { get; set; }
+
+        public int StatusCode { get; set; }
+
+        public string Codigo { get; set; } = string.Empty;
+
         public string Mensaje { get; set; } = string.Empty;
+
+        public bool CuentaBloqueada { get; set; }
+
+        public int SegundosRestantes { get; set; }
     }
 }

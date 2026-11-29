@@ -1,171 +1,64 @@
 ﻿using FluentValidation;
 using MediatR;
-using Microsoft.AspNetCore.Identity;
-using Microsoft.Extensions.Configuration;
-using Microsoft.IdentityModel.Tokens;
-using SGC.AntonioAnte.Application.Common.Interfaces;
-using SGC.AntonioAnte.Domain.Seguridad.Entities;
-using SGC.AntonioAnte.Shared.Constants;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
-using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Models;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 {
+    // =====================================================
     // 1. COMMAND
-    public record RefreshTokenCommand(string AccessToken, string RefreshToken) : IRequest<TokenResponseDto>;
+    // =====================================================
 
+    public record RefreshTokenCommand(
+        string RefreshToken
+    ) : IRequest<ResultadoSesion>;
+
+    // =====================================================
     // 2. VALIDATOR
-    public class RefreshTokenCommandValidator : AbstractValidator<RefreshTokenCommand>
+    // =====================================================
+
+    public class RefreshTokenCommandValidator
+        : AbstractValidator<RefreshTokenCommand>
     {
         public RefreshTokenCommandValidator()
         {
-            RuleFor(x => x.AccessToken).NotEmpty().WithMessage("El token de acceso expirado es obligatorio.");
-            RuleFor(x => x.RefreshToken).NotEmpty().WithMessage("El token de refresco es obligatorio.");
+            RuleFor(x => x.RefreshToken)
+                .NotEmpty()
+                .WithMessage(
+                    "La credencial de renovación es obligatoria.")
+                .Length(43)
+                .WithMessage(
+                    "La credencial de renovación no es válida.")
+                .Matches("^[A-Za-z0-9_-]{43}$")
+                .WithMessage(
+                    "La credencial de renovación no es válida.");
         }
     }
 
+    // =====================================================
     // 3. HANDLER
-    public class RefreshTokenCommandHandler : IRequestHandler<RefreshTokenCommand, TokenResponseDto>
+    // =====================================================
+
+    public class RefreshTokenCommandHandler
+        : IRequestHandler<RefreshTokenCommand, ResultadoSesion>
     {
-        private readonly UserManager<Usuario> _userManager;
-        private readonly IConfiguration _configuration;
-        private readonly IApplicationDbContext _context;
-        private readonly ICurrentUserService _currentUserService;
+        private readonly ISesionService _sesionService;
 
         public RefreshTokenCommandHandler(
-            UserManager<Usuario> userManager,
-            IConfiguration configuration,
-            IApplicationDbContext context,
-            ICurrentUserService currentUserService)
+            ISesionService sesionService)
         {
-            _userManager = userManager;
-            _configuration = configuration;
-            _context = context;
-            _currentUserService = currentUserService;
+            _sesionService = sesionService;
         }
 
-        public async Task<TokenResponseDto> Handle(RefreshTokenCommand request, CancellationToken cancellationToken)
+        public Task<ResultadoSesion> Handle(
+            RefreshTokenCommand request,
+            CancellationToken cancellationToken)
         {
-            var principal = GetPrincipalFromExpiredToken(request.AccessToken);
-            if (principal == null) throw new Exception("Access Token inválido.");
-
-            var userIdString = principal.FindFirstValue(ClaimTypes.NameIdentifier) ?? principal.FindFirstValue("sub");
-            if (!Guid.TryParse(userIdString, out Guid userId))
-                throw new Exception("Token no contiene un ID de usuario válido.");
-
-            var usuario = await _userManager.FindByIdAsync(userId.ToString());
-            if (usuario == null || !usuario.EstadoActivo)
-                throw new Exception("Usuario no encontrado o inactivo.");
-
-            var storedTokenValue = await _userManager.GetAuthenticationTokenAsync(usuario, "SGC_System", "RefreshToken");
-            if (string.IsNullOrEmpty(storedTokenValue))
-                throw new Exception("No existe una sesión activa.");
-
-            var parts = storedTokenValue.Split('|');
-            if (parts.Length != 2 || parts[0] != request.RefreshToken)
-            {
-                await RegistrarAuditoriaFallida(usuario.Id, "REFRESH_RECHAZADO", "Token no coincide o está alterado.", cancellationToken);
-                throw new Exception("Refresh Token inválido.");
-            }
-
-            // 🟢 Parseo Invariante para evitar problemas de huso horario
-            var fechaExpiracionOriginal = DateTime.Parse(parts[1], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
-
-            if (fechaExpiracionOriginal <= DateTime.UtcNow)
-            {
-                await RegistrarAuditoriaFallida(usuario.Id, "REFRESH_RECHAZADO", "Refresh Token expirado.", cancellationToken);
-                throw new Exception("Su sesión ha expirado completamente. Vuelva a iniciar sesión.");
-            }
-
-            var newAccessToken = await GenerarNuevoAccessTokenLimpioAsync(usuario);
-            var newRefreshTokenString = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-
-            // 🟢 Expiración Absoluta: Mantenemos la fecha original calculada en el Login (9h o 30d)
-            var newRefreshTokenValue = $"{newRefreshTokenString}|{fechaExpiracionOriginal:O}";
-
-            await _userManager.RemoveAuthenticationTokenAsync(usuario, "SGC_System", "RefreshToken");
-            await _userManager.SetAuthenticationTokenAsync(usuario, "SGC_System", "RefreshToken", newRefreshTokenValue);
-
-            // 🟢 No registramos auditoría de éxito para evitar inflar la bitácora con ruido operativo.
-
-            return new TokenResponseDto { AccessToken = newAccessToken, RefreshToken = newRefreshTokenString };
-        }
-
-        private ClaimsPrincipal? GetPrincipalFromExpiredToken(string token)
-        {
-            var tokenValidationParameters = new TokenValidationParameters
-            {
-                ValidateAudience = false,
-                ValidateIssuer = false,
-                ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["JwtSettings:Key"]!)),
-                ValidateLifetime = false
-            };
-
-            var tokenHandler = new JwtSecurityTokenHandler();
-            var principal = tokenHandler.ValidateToken(token, tokenValidationParameters, out SecurityToken securityToken);
-
-            if (securityToken is not JwtSecurityToken jwtSecurityToken ||
-                !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
-            {
-                throw new SecurityTokenException("Token manipulado o algoritmo incorrecto.");
-            }
-
-            return principal;
-        }
-
-        private async Task<string> GenerarNuevoAccessTokenLimpioAsync(Usuario usuario)
-        {
-            var roles = await _userManager.GetRolesAsync(usuario);
-            var claims = new List<Claim>
-            {
-                new Claim("sub", usuario.Id.ToString()),
-                new Claim("jti", Guid.NewGuid().ToString()),
-                new Claim(ClaimTypes.NameIdentifier, usuario.Id.ToString()),
-                new Claim(ClaimTypes.Name, $"{usuario.Nombres} {usuario.Apellidos}"),
-                new Claim("DepartamentoId", usuario.DepartamentoId?.ToString() ?? string.Empty)
-            };
-
-            foreach (var rol in roles)
-            {
-                claims.Add(new Claim(ClaimTypes.Role, rol));
-            }
-
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["JwtSettings:Key"]!));
-            var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-            var token = new JwtSecurityToken(
-                issuer: _configuration["JwtSettings:Issuer"],
-                audience: _configuration["JwtSettings:Audience"],
-                claims: claims,
-                expires: DateTime.UtcNow.AddMinutes(15),
-                signingCredentials: creds
-            );
-
-            return new JwtSecurityTokenHandler().WriteToken(token);
-        }
-
-        private async Task RegistrarAuditoriaFallida(Guid usuarioId, string accion, string datosAdicionales, CancellationToken cancellationToken)
-        {
-            _context.Auditorias.Add(new Auditoria
-            {
-                UsuarioId = usuarioId,
-                Accion = accion,
-                Entidad = "Usuario",
-                EntidadId = usuarioId.ToString(),
-                DatosAdicionales = datosAdicionales,
-                DireccionIp = _currentUserService.IpAddress,
-                Navegador = _currentUserService.UserAgent,
-                FechaCreacion = DateTime.UtcNow
-            });
-            await _context.SaveChangesAsync(cancellationToken);
+            return _sesionService.RenovarSesionAsync(
+                request.RefreshToken,
+                cancellationToken);
         }
     }
 }

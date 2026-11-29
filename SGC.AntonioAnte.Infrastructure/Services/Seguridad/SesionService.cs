@@ -74,7 +74,11 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     if (usuario == null ||
                         !usuario.EstadoActivo ||
                         usuario.SecurityStamp !=
-                            securityStampVerificado)
+                            securityStampVerificado ||
+                        (usuario.LockoutEnabled &&
+                         usuario.LockoutEnd.HasValue &&
+                         usuario.LockoutEnd.Value >
+                            DateTimeOffset.UtcNow))
                     {
                         throw new AuthException(
                             AuthErrorCodes.CredencialesInvalidas,

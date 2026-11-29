@@ -1,10 +1,11 @@
 ﻿using FluentValidation;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using SGC.AntonioAnte.Application.Common.Exceptions;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
+using SGC.AntonioAnte.Shared.Constants;
+using SGC.AntonioAnte.Shared.DTOs.Common;
 using System;
 using System.Linq;
 using System.Threading;
@@ -14,57 +15,185 @@ namespace SGC.AntonioAnte.API.Infrastructure
 {
     public class GlobalExceptionHandler : IExceptionHandler
     {
-        public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+        private readonly ILogger<GlobalExceptionHandler> _logger;
+
+        public GlobalExceptionHandler(
+            ILogger<GlobalExceptionHandler> logger)
         {
-            // 1. CAPTURAR CUENTA BLOQUEADA (Fuerza Bruta Guard - HTTP 423)
-            if (exception is LoginBloqueadoException lockoutException)
+            _logger = logger;
+        }
+
+        public async ValueTask<bool> TryHandleAsync(
+            HttpContext httpContext,
+            Exception exception,
+            CancellationToken cancellationToken)
+        {
+            if (httpContext.Response.HasStarted)
+                return false;
+
+            if (exception is OperationCanceledException &&
+                httpContext.RequestAborted.IsCancellationRequested)
             {
-                httpContext.Response.StatusCode = StatusCodes.Status423Locked;
-
-                var payloadBloqueo = new LoginBloqueadoDto
-                {
-                    CuentaBloqueada = true,
-                    SegundosRestantes = lockoutException.SegundosRestantes,
-                    MensajeError = lockoutException.Message
-                };
-
-                await httpContext.Response.WriteAsJsonAsync(payloadBloqueo, cancellationToken);
-                return true;
+                return false;
             }
 
-            // 2. CAPTURAR ERRORES DE REGLAS DE NEGOCIO (FluentValidation - HTTP 400)
-            if (exception is ValidationException validationException)
+            ErrorApiDto respuesta;
+
+            switch (exception)
             {
-                httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
+                // =========================================
+                // 423 - CUENTA BLOQUEADA
+                // =========================================
 
-                // Agrupamos los errores por propiedad
-                var errores = validationException.Errors
-                    .GroupBy(e => e.PropertyName)
-                    .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray());
+                case LoginBloqueadoException bloqueo:
 
-                var primerMensajeError =
-                    validationException.Errors.FirstOrDefault()?.ErrorMessage
-                    ?? validationException.Message;
+                    respuesta = new ErrorApiDto
+                    {
+                        Status = 423,
 
-                var problemDetails = new ValidationProblemDetails(errores)
-                {
-                    Status = StatusCodes.Status400BadRequest,
-                    Title = "Error en las reglas de negocio",
-                    Detail = primerMensajeError // <-- Al poner aquí el mensaje limpio, Blazor lo lee directamente
-                };
+                        Codigo =
+                            AuthErrorCodes.CuentaBloqueada,
 
-                await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
-                return true;
+                        Mensaje = bloqueo.Message,
+
+                        CuentaBloqueada = true,
+
+                        SegundosRestantes =
+                            bloqueo.SegundosRestantes
+                    };
+
+                    httpContext.Response.Headers[
+                        "Retry-After"] =
+                            Math.Max(
+                                1,
+                                bloqueo.SegundosRestantes)
+                            .ToString();
+
+                    break;
+
+                // =========================================
+                // ERRORES CONTROLADOS DE AUTENTICACIÓN
+                // =========================================
+
+                case AuthException auth:
+
+                    respuesta = new ErrorApiDto
+                    {
+                        Status = auth.StatusCode,
+
+                        Codigo = auth.Codigo,
+
+                        Mensaje = auth.Message
+                    };
+
+                    break;
+
+                // =========================================
+                // 400 - VALIDACIÓN
+                // =========================================
+
+                case ValidationException validacion:
+
+                    var errores = validacion.Errors
+                        .GroupBy(x => x.PropertyName)
+                        .ToDictionary(
+                            grupo => grupo.Key,
+                            grupo => grupo
+                                .Select(x => x.ErrorMessage)
+                                .Distinct()
+                                .ToArray());
+
+                    respuesta = new ErrorApiDto
+                    {
+                        Status = 400,
+
+                        Codigo =
+                            AuthErrorCodes.ValidacionFallida,
+
+                        Mensaje = validacion.Errors
+                            .FirstOrDefault()?.ErrorMessage
+                            ?? "Los datos proporcionados no son válidos.",
+
+                        Errores = errores
+                    };
+
+                    break;
+
+                // =========================================
+                // 409 - CONCURRENCIA
+                // =========================================
+
+                case DbUpdateConcurrencyException:
+
+                    respuesta = new ErrorApiDto
+                    {
+                        Status = 409,
+
+                        Codigo =
+                            AuthErrorCodes.ConflictoConcurrencia,
+
+                        Mensaje =
+                            "Otra operación modificó los datos. " +
+                            "Intente nuevamente."
+                    };
+
+                    break;
+
+                // =========================================
+                // 500 - ERROR NO CONTROLADO
+                // =========================================
+
+                default:
+
+                    respuesta = new ErrorApiDto
+                    {
+                        Status = 500,
+
+                        Codigo =
+                            AuthErrorCodes.ErrorInterno,
+
+                        Mensaje =
+                            "Ocurrió un error inesperado en el sistema."
+                    };
+
+                    break;
             }
 
-            // 3. CAPTURAR EXCEPCIONES GENERALES (HTTP 500)
-            httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
-            await httpContext.Response.WriteAsJsonAsync(new ProblemDetails
+            respuesta.TraceId =
+                httpContext.TraceIdentifier;
+
+            if (respuesta.Status >= 500)
             {
-                Status = StatusCodes.Status500InternalServerError,
-                Title = "Error interno del servidor",
-                Detail = "Ocurrió un error interno del servidor."
-            }, cancellationToken);
+                _logger.LogError(
+                    exception,
+                    "Error interno del sistema. TraceId: {TraceId}",
+                    respuesta.TraceId);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Solicitud rechazada. Status: {Status}, " +
+                    "Codigo: {Codigo}, TraceId: {TraceId}",
+                    respuesta.Status,
+                    respuesta.Codigo,
+                    respuesta.TraceId);
+            }
+
+            httpContext.Response.StatusCode =
+                respuesta.Status;
+
+            httpContext.Response.Headers[
+                "Cache-Control"] = "no-store";
+
+            if (respuesta.Status == 401)
+            {
+                httpContext.Response.Headers[
+                    "WWW-Authenticate"] = "Bearer";
+            }
+
+            await httpContext.Response.WriteAsJsonAsync(
+                respuesta,
+                cancellationToken);
 
             return true;
         }

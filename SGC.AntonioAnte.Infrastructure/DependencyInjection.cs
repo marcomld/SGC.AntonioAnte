@@ -16,6 +16,7 @@ using SGC.AntonioAnte.Infrastructure.Services.Seguridad;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -100,18 +101,51 @@ namespace SGC.AntonioAnte.Infrastructure
             })
             .AddJwtBearer(options =>
             {
-                options.TokenValidationParameters = new TokenValidationParameters
-                {
-                    ValidateIssuer = true,
-                    ValidateAudience = true,
-                    ValidateLifetime = true,
-                    ValidateIssuerSigningKey = true,
-                    ValidIssuer = configuration["JwtSettings:Issuer"],
-                    ValidAudience = configuration["JwtSettings:Audience"],
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["JwtSettings:Key"]!)),
-                    // Opcional pero recomendado para evitar desvíos de reloj en servidores:
-                    ClockSkew = TimeSpan.Zero
-                };
+                var jwtSettings = configuration
+                    .GetRequiredSection(JwtSettings.SectionName)
+                    .Get<JwtSettings>()
+                    ?? throw new InvalidOperationException(
+                        "La configuración JWT no se encuentra disponible.");
+
+                options.MapInboundClaims = false;
+
+                options.IncludeErrorDetails = false;
+
+                options.TokenValidationParameters =
+                    new TokenValidationParameters
+                    {
+                        ValidateIssuer = true,
+
+                        ValidIssuer = jwtSettings.Issuer,
+
+                        ValidateAudience = true,
+
+                        ValidAudience = jwtSettings.Audience,
+
+                        ValidateIssuerSigningKey = true,
+
+                        IssuerSigningKey =
+                            new SymmetricSecurityKey(
+                                Encoding.UTF8.GetBytes(
+                                    jwtSettings.Key)),
+
+                        ValidateLifetime = true,
+
+                        RequireExpirationTime = true,
+
+                        RequireSignedTokens = true,
+
+                        ValidAlgorithms = new[]
+                        {
+                SecurityAlgorithms.HmacSha256
+                        },
+
+                        NameClaimType = ClaimTypes.Name,
+
+                        RoleClaimType = ClaimTypes.Role,
+
+                        ClockSkew = TimeSpan.Zero
+                    };
             });
 
 
@@ -129,6 +163,9 @@ namespace SGC.AntonioAnte.Infrastructure
                 SesionTransactionExecutor>();
 
             services.AddScoped<ISesionService, SesionService>();
+            services.AddScoped<
+                IDummyPasswordVerifier,
+                DummyPasswordVerifier>();
 
             return services;
         }

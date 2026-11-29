@@ -2,8 +2,13 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using SGC.AntonioAnte.API.Infrastructure.Security;
+using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Commands;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Models;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Policies;
+using SGC.AntonioAnte.Shared.Constants;
+using SGC.AntonioAnte.Shared.DTOs.Common;
 using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
 using System.Threading.Tasks;
 
@@ -20,53 +25,137 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
             _mediator = mediator;
         }
 
-        [AllowAnonymous]
+
         [HttpPost("login")]
+        [AllowAnonymous]
+        [EnableRateLimiting("AuthLogin")]
+        [RequireTrustedAuthRequest]
+        [ResponseCache(
+    NoStore = true,
+    Location = ResponseCacheLocation.None)]
         public async Task<IActionResult> Login(
-            [FromBody] LoginDto dto)
+    [FromBody] LoginDto dto,
+    CancellationToken cancellationToken)
         {
-            var command = new LoginCommand(
-                dto.Identificacion,
-                dto.Password,
-                dto.Recordarme);
+            var refreshTokenAnterior =
+                RefreshTokenCookie.Obtener(Request);
 
-            var tokens = await _mediator.Send(command);
+            var resultado = await _mediator.Send(
+                new LoginCommand(
+                    dto.Identificacion,
+                    dto.Password,
+                    dto.Recordarme,
+                    refreshTokenAnterior),
+                cancellationToken);
 
-            return Ok(new
+            RefreshTokenCookie.Establecer(
+                Response,
+                resultado);
+
+            return Ok(new RespuestaApi<TokenResponseDto>
             {
-                Data = tokens,
+                Data = ConstruirRespuestaToken(resultado),
+
                 Mensaje = "Inicio de sesión exitoso."
             });
         }
 
-        [AllowAnonymous]
         [HttpPost("refresh-token")]
+        [AllowAnonymous]
+        [EnableRateLimiting("AuthRefresh")]
+        [RequireTrustedAuthRequest]
+        [ResponseCache(
+    NoStore = true,
+    Location = ResponseCacheLocation.None)]
         public async Task<IActionResult> RefreshToken(
-            [FromBody] RefreshTokenDto dto)
+    CancellationToken cancellationToken)
         {
-            var command = new RefreshTokenCommand(
-                dto.AccessToken,
-                dto.RefreshToken);
+            var refreshToken =
+                RefreshTokenCookie.Obtener(Request);
 
-            var tokens = await _mediator.Send(command);
+            if (string.IsNullOrWhiteSpace(refreshToken))
+            {
+                throw new AuthException(
+                    AuthErrorCodes.RefreshTokenInvalido,
+                    "No existe una sesión válida para renovar.",
+                    401);
+            }
 
-            return Ok(tokens);
+            if (refreshToken.Length != 43 ||
+                !System.Text.RegularExpressions.Regex.IsMatch(
+                    refreshToken,
+                    "^[A-Za-z0-9_-]{43}$"))
+            {
+                throw new AuthException(
+                    AuthErrorCodes.RefreshTokenInvalido,
+                    "La credencial de renovación no es válida.",
+                    401);
+            }
+
+            var resultado = await _mediator.Send(
+                new RefreshTokenCommand(refreshToken),
+                cancellationToken);
+
+            RefreshTokenCookie.Establecer(
+                Response,
+                resultado);
+
+            return Ok(new RespuestaApi<TokenResponseDto>
+            {
+                Data = ConstruirRespuestaToken(resultado),
+
+                Mensaje = "Sesión renovada correctamente."
+            });
         }
 
-        [Authorize]
         [HttpPost("logout")]
-        public async Task<IActionResult> Logout()
+        [AllowAnonymous]
+        [EnableRateLimiting("AuthRefresh")]
+        [RequireTrustedAuthRequest]
+        [ResponseCache(
+    NoStore = true,
+    Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> Logout(
+    CancellationToken cancellationToken)
         {
-            await _mediator.Send(new LogoutCommand());
+            var refreshToken =
+                RefreshTokenCookie.Obtener(Request);
 
-            return Ok(new
+            var revocada = await _mediator.Send(
+                new LogoutCommand(refreshToken),
+                cancellationToken);
+
+            if (!revocada &&
+                !string.IsNullOrWhiteSpace(refreshToken))
             {
-                Mensaje = "Sesión cerrada correctamente."
+                return Conflict(new ErrorApiDto
+                {
+                    Status = 409,
+
+                    Codigo =
+                        AuthErrorCodes.ConflictoConcurrencia,
+
+                    Mensaje =
+                        "No se pudo confirmar la revocación de la sesión.",
+
+                    TraceId = HttpContext.TraceIdentifier
+                });
+            }
+
+            RefreshTokenCookie.Eliminar(Response);
+
+            return Ok(new RespuestaApi<bool>
+            {
+                Data = true,
+
+                Mensaje = revocada
+                    ? "Sesión cerrada correctamente."
+                    : "No existe una sesión activa que cerrar."
             });
         }
 
         [AllowAnonymous]
-        [EnableRateLimiting("RecuperacionPassword")]
+        [EnableRateLimiting("PasswordRecovery")]
         [HttpPost("solicitar-recuperacion")]
         public async Task<IActionResult> ForgotPassword(
             [FromBody] ForgotPasswordDto dto)
@@ -81,7 +170,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         }
 
         [AllowAnonymous]
-        [EnableRateLimiting("RecuperacionPassword")]
+        [EnableRateLimiting("PasswordRecovery")]
         [HttpPost("validar-otp")]
         public async Task<IActionResult> ValidarOtp(
             [FromBody] ValidarOtpDto dto)
@@ -107,7 +196,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         }
 
         [AllowAnonymous]
-        [EnableRateLimiting("RecuperacionPassword")]
+        [EnableRateLimiting("PasswordRecovery")]
         [HttpPost("restablecer-password")]
         public async Task<IActionResult> ResetPassword(
             [FromBody] ResetPasswordDto dto)
@@ -122,6 +211,28 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
             {
                 Mensaje = "Contraseña restablecida exitosamente."
             });
+        }
+
+        private static TokenResponseDto ConstruirRespuestaToken(
+    ResultadoSesion resultado)
+        {
+            return new TokenResponseDto
+            {
+                AccessToken = resultado.AccessToken,
+
+                SesionId = resultado.SesionId,
+
+                FechaExpiracionAccessToken =
+                    resultado.FechaExpiracionAccessToken,
+
+                FechaExpiracionSesion =
+                    resultado.FechaExpiracionSesion,
+
+                Recordarme = resultado.Recordarme,
+
+                SesionAnteriorRevocada =
+                    resultado.SesionAnteriorRevocada
+            };
         }
     }
 }
