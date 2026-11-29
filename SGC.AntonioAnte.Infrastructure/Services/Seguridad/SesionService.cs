@@ -23,19 +23,22 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         private readonly ISesionTransactionExecutor _executor;
         private readonly ICurrentUserService _currentUserService;
         private readonly SessionSettings _settings;
+        private readonly IRevocacionSesionService _revocacionService;
 
         public SesionService(
             ApplicationDbContext context,
             ITokenService tokenService,
             ISesionTransactionExecutor executor,
             ICurrentUserService currentUserService,
-            IOptions<SessionSettings> settings)
+            IOptions<SessionSettings> settings,
+            IRevocacionSesionService revocacionService)
         {
             _context = context;
             _tokenService = tokenService;
             _executor = executor;
             _currentUserService = currentUserService;
             _settings = settings.Value;
+            _revocacionService = revocacionService;
         }
 
         // =====================================================
@@ -586,24 +589,13 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         {
             return _executor.ExecuteAsync(
                 usuarioId,
-                async (db, ct) =>
-                {
-                    var ahora = DateTime.UtcNow;
-
-                    var sesiones = await db.SesionesUsuario
-                        .Where(x =>
-                            x.UsuarioId == usuarioId &&
-                            x.FechaRevocacion == null &&
-                            x.FechaExpiracion > ahora)
-                        .ToListAsync(ct);
-
-                    foreach (var sesion in sesiones)
-                    {
-                        Revocar(db, sesion, motivo, ahora);
-                    }
-
-                    return sesiones.Count;
-                },
+                (db, ct) =>
+                    _revocacionService.PrepararRevocacionAsync(
+                        db,
+                        usuarioId,
+                        motivo,
+                        DateTime.UtcNow,
+                        ct),
                 cancellationToken);
         }
 

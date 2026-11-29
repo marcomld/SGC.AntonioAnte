@@ -2,7 +2,9 @@
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Policies;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Shared.Constants;
@@ -13,14 +15,20 @@ using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 {
+    // =====================================================
     // 1. COMMAND
+    // =====================================================
+
     public record ResetPasswordCommand(
         string Email,
         string Token,
         string NuevaPassword
     ) : IRequest<bool>;
 
+    // =====================================================
     // 2. VALIDATOR
+    // =====================================================
+
     public class ResetPasswordCommandValidator
         : AbstractValidator<ResetPasswordCommand>
     {
@@ -28,38 +36,57 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         {
             RuleFor(v => v.Email)
                 .NotEmpty()
-                .WithMessage("El correo electrónico es obligatorio.")
+                .WithMessage(
+                    "El correo electrónico es obligatorio.")
                 .EmailAddress()
-                .WithMessage("El formato del correo no es válido.");
+                .WithMessage(
+                    "El formato del correo no es válido.")
+                .MaximumLength(256)
+                .WithMessage(
+                    "El correo electrónico supera la longitud permitida.");
 
             RuleFor(v => v.Token)
                 .NotEmpty()
-                .WithMessage("La autorización de recuperación es obligatoria.")
-                .MaximumLength(4096);
+                .WithMessage(
+                    "La autorización de recuperación es obligatoria.")
+                .MaximumLength(4096)
+                .WithMessage(
+                    "La autorización de recuperación no es válida.");
 
             RuleFor(v => v.NuevaPassword)
                 .NotEmpty()
-                .WithMessage("La nueva contraseña es obligatoria.")
+                .WithMessage(
+                    "La nueva contraseña es obligatoria.")
                 .MinimumLength(8)
-                .WithMessage("La contraseña debe tener al menos 8 caracteres.");
+                .WithMessage(
+                    "La contraseña debe tener al menos 8 caracteres.")
+                .MaximumLength(256)
+                .WithMessage(
+                    "La contraseña supera la longitud permitida.");
         }
     }
 
+    // =====================================================
     // 3. HANDLER
+    // =====================================================
+
     public class ResetPasswordCommandHandler
         : IRequestHandler<ResetPasswordCommand, bool>
     {
         private readonly UserManager<Usuario> _userManager;
-        private readonly IApplicationDbContext _context;
+        private readonly ISecurityTransactionExecutor _executor;
+        private readonly IRevocacionSesionService _revocacionService;
         private readonly ICurrentUserService _currentUserService;
 
         public ResetPasswordCommandHandler(
             UserManager<Usuario> userManager,
-            IApplicationDbContext context,
+            ISecurityTransactionExecutor executor,
+            IRevocacionSesionService revocacionService,
             ICurrentUserService currentUserService)
         {
             _userManager = userManager;
-            _context = context;
+            _executor = executor;
+            _revocacionService = revocacionService;
             _currentUserService = currentUserService;
         }
 
@@ -67,154 +94,297 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
             ResetPasswordCommand request,
             CancellationToken cancellationToken)
         {
-            var usuario = await _userManager
-                .FindByEmailAsync(request.Email);
+            var email = request.Email.Trim();
 
-            if (usuario == null || !usuario.EstadoActivo)
-                throw TokenInvalido();
+            // Localizar el usuario para identificar
+            // el recurso de bloqueo transaccional.
 
-            var recuperacion = await _context
-                .RecuperacionesPassword
-                .SingleOrDefaultAsync(
-                    x => x.UsuarioId == usuario.Id,
-                    cancellationToken);
+            var usuarioLocalizado =
+                await _userManager.FindByEmailAsync(email);
 
-            var ahora = DateTime.UtcNow;
-
-            if (recuperacion == null ||
-                !recuperacion.FechaValidacionOtp.HasValue ||
-                recuperacion.FechaUtilizacion.HasValue ||
-                string.IsNullOrEmpty(recuperacion.ResetTokenHash) ||
-                !recuperacion.FechaExpiracionResetToken.HasValue ||
-                recuperacion.FechaExpiracionResetToken.Value <= ahora)
+            if (usuarioLocalizado == null ||
+                !usuarioLocalizado.EstadoActivo)
             {
                 throw TokenInvalido();
             }
 
-            var securityStamp =
-                await _userManager.GetSecurityStampAsync(usuario);
+            var usuarioId = usuarioLocalizado.Id;
 
-            if (recuperacion.SecurityStamp != securityStamp)
-                throw TokenInvalido();
+            // El usuario será consultado nuevamente
+            // dentro del scope y transacción compartidos.
 
-            var hashRecibido =
-                RecuperacionPasswordPolicy.CalcularHashToken(
-                    request.Token);
-
-            if (!RecuperacionPasswordPolicy.CompararSeguro(
-                    recuperacion.ResetTokenHash,
-                    hashRecibido))
-            {
-                throw TokenInvalido();
-            }
-
-            // Comprobar también la validez criptográfica en Identity.
-            var tokenValido =
-                await _userManager.VerifyUserTokenAsync(
-                    usuario,
-                    _userManager.Options.Tokens
-                        .PasswordResetTokenProvider,
-                    UserManager<Usuario>.ResetPasswordTokenPurpose,
-                    request.Token);
-
-            if (!tokenValido)
-                throw TokenInvalido();
-
-            // Impedir reutilizar la contraseña actual.
-            if (!string.IsNullOrEmpty(usuario.PasswordHash))
-            {
-                var verificacion =
-                    _userManager.PasswordHasher.VerifyHashedPassword(
-                        usuario,
-                        usuario.PasswordHash,
-                        request.NuevaPassword);
-
-                if (verificacion != PasswordVerificationResult.Failed)
+            return await _executor.ExecuteAsync(
+                usuarioId,
+                async (context, userManager, ct) =>
                 {
-                    throw new ValidationException(
-                        "La nueva contraseña no puede ser igual " +
-                        "a la contraseña anterior.");
-                }
-            }
+                    // =====================================
+                    // 1. VALIDAR USUARIO
+                    // =====================================
 
-            // Preparar el consumo del token.
-            recuperacion.FechaUtilizacion = ahora;
-            recuperacion.ResetTokenHash = null;
-            recuperacion.CodigoOtpProtegido = null;
+                    var usuario = await userManager
+                        .FindByEmailAsync(email);
 
-            // Preparar el desbloqueo dentro de la misma actualización.
-            usuario.AccessFailedCount = 0;
-            usuario.LockoutEnd = null;
+                    if (usuario == null ||
+                        usuario.Id != usuarioId ||
+                        !usuario.EstadoActivo)
+                    {
+                        throw TokenInvalido();
+                    }
 
-            // Preparar auditoría antes de persistir.
-            _context.Auditorias.Add(new Auditoria
-            {
-                UsuarioId = usuario.Id,
-                Accion = AuditActions.RestablecerPassword,
-                Entidad = "Usuario",
-                EntidadId = usuario.Id.ToString(),
-                DatosAdicionales =
-                    "Contraseña restablecida mediante OTP validado " +
-                    "y autorización temporal de un solo uso.",
-                DireccionIp = _currentUserService.IpAddress,
-                Navegador = _currentUserService.UserAgent,
-                FechaCreacion = ahora
-            });
+                    // =====================================
+                    // 2. VALIDAR RECUPERACIÓN PERSISTIDA
+                    // =====================================
 
-            // Identity utiliza el mismo ApplicationDbContext.
-            // Su actualización persiste también los cambios
-            // rastreados en RecuperacionPassword y Auditoria.
-            var resultado = await _userManager.ResetPasswordAsync(
-                usuario,
-                request.Token,
-                request.NuevaPassword);
+                    var recuperacion = await context
+                        .RecuperacionesPassword
+                        .SingleOrDefaultAsync(
+                            x => x.UsuarioId == usuario.Id,
+                            ct);
 
-            if (!resultado.Succeeded)
-            {
-                var error = resultado.Errors.FirstOrDefault();
+                    var ahora = DateTime.UtcNow;
 
-                var mensaje = error?.Code switch
-                {
-                    "InvalidToken" =>
-                        RecuperacionPasswordPolicy.MensajeTokenInvalido,
+                    if (recuperacion == null ||
+                        !recuperacion.FechaValidacionOtp.HasValue ||
+                        recuperacion.FechaUtilizacion.HasValue ||
+                        string.IsNullOrEmpty(
+                            recuperacion.ResetTokenHash) ||
+                        !recuperacion
+                            .FechaExpiracionResetToken.HasValue ||
+                        recuperacion
+                            .FechaExpiracionResetToken.Value <= ahora)
+                    {
+                        throw TokenInvalido();
+                    }
 
-                    "ConcurrencyFailure" =>
-                        "La recuperación fue utilizada o modificada. " +
-                        "Solicite un nuevo código.",
+                    // =====================================
+                    // 3. COMPROBAR SECURITY STAMP
+                    // =====================================
 
-                    "PasswordTooShort" =>
-                        "La contraseña debe tener al menos 8 caracteres.",
+                    var securityStamp =
+                        await userManager
+                            .GetSecurityStampAsync(usuario);
 
-                    "PasswordRequiresNonAlphanumeric" =>
-                        "La contraseña debe contener un carácter especial.",
+                    if (recuperacion.SecurityStamp !=
+                        securityStamp)
+                    {
+                        throw TokenInvalido();
+                    }
 
-                    "PasswordRequiresDigit" =>
-                        "La contraseña debe contener al menos un número.",
+                    // =====================================
+                    // 4. VERIFICAR HASH DEL RESET TOKEN
+                    // =====================================
 
-                    "PasswordRequiresUpper" =>
-                        "La contraseña debe contener una letra mayúscula.",
+                    var hashRecibido =
+                        RecuperacionPasswordPolicy
+                            .CalcularHashToken(request.Token);
 
-                    "PasswordRequiresLower" =>
-                        "La contraseña debe contener una letra minúscula.",
+                    if (!RecuperacionPasswordPolicy
+                        .CompararSeguro(
+                            recuperacion.ResetTokenHash,
+                            hashRecibido))
+                    {
+                        throw TokenInvalido();
+                    }
 
-                    "PasswordRequiresUniqueChars" =>
-                        "La contraseña debe contener más caracteres distintos.",
+                    // =====================================
+                    // 5. VALIDACIÓN CRIPTOGRÁFICA
+                    // =====================================
 
-                    _ => error?.Description ??
-                         "No se pudo restablecer la contraseña."
-                };
+                    var tokenValido =
+                        await userManager.VerifyUserTokenAsync(
+                            usuario,
+                            userManager.Options.Tokens
+                                .PasswordResetTokenProvider,
+                            UserManager<Usuario>
+                                .ResetPasswordTokenPurpose,
+                            request.Token);
 
-                // No guardar los cambios preparados si Identity falla.
-                throw new ValidationException(mensaje);
-            }
+                    if (!tokenValido)
+                    {
+                        throw TokenInvalido();
+                    }
 
-            return true;
+                    // =====================================
+                    // 6. IMPEDIR REUTILIZACIÓN DE PASSWORD
+                    // =====================================
+
+                    if (!string.IsNullOrEmpty(
+                            usuario.PasswordHash))
+                    {
+                        var verificacion =
+                            userManager.PasswordHasher
+                                .VerifyHashedPassword(
+                                    usuario,
+                                    usuario.PasswordHash,
+                                    request.NuevaPassword);
+
+                        if (verificacion !=
+                            PasswordVerificationResult.Failed)
+                        {
+                            throw new AuthException(
+                                AuthErrorCodes.PasswordReutilizada,
+                                "La nueva contraseña no puede ser " +
+                                "igual a la contraseña anterior.",
+                                400);
+                        }
+                    }
+
+                    // =====================================
+                    // 7. CONSUMIR AUTORIZACIÓN
+                    // =====================================
+
+                    recuperacion.FechaUtilizacion = ahora;
+
+                    recuperacion.ResetTokenHash = null;
+
+                    recuperacion.CodigoOtpProtegido = null;
+
+                    recuperacion
+                        .FechaExpiracionResetToken = null;
+
+                    // =====================================
+                    // 8. PREPARAR DESBLOQUEO
+                    // =====================================
+
+                    usuario.AccessFailedCount = 0;
+
+                    usuario.LockoutEnd = null;
+
+                    // =====================================
+                    // 9. PREPARAR REVOCACIÓN DE SESIONES
+                    // =====================================
+
+                    var sesionesRevocadas =
+                        await _revocacionService
+                            .PrepararRevocacionAsync(
+                                context,
+                                usuario.Id,
+                                MotivosRevocacionSesion
+                                    .RecuperacionPassword,
+                                ahora,
+                                ct);
+
+                    // =====================================
+                    // 10. PREPARAR AUDITORÍA
+                    // =====================================
+
+                    context.Auditorias.Add(
+                        new Auditoria
+                        {
+                            UsuarioId =
+                                usuario.Id,
+
+                            Accion =
+                                AuditActions.RestablecerPassword,
+
+                            Entidad = "Usuario",
+
+                            EntidadId =
+                                usuario.Id.ToString(),
+
+                            DatosAdicionales =
+                                "Contraseña restablecida mediante " +
+                                "OTP validado y autorización temporal " +
+                                "de un solo uso. " +
+                                $"Sesiones revocadas: {sesionesRevocadas}.",
+
+                            DireccionIp =
+                                _currentUserService.IpAddress,
+
+                            Navegador =
+                                _currentUserService.UserAgent,
+
+                            FechaCreacion =
+                                ahora
+                        });
+
+                    // =====================================
+                    // 11. RESTABLECER CONTRASEÑA
+                    // =====================================
+
+                    var resultado =
+                        await userManager.ResetPasswordAsync(
+                            usuario,
+                            request.Token,
+                            request.NuevaPassword);
+
+                    if (!resultado.Succeeded)
+                    {
+                        ProcesarErrorIdentity(resultado);
+                    }
+
+                    // No se confirma la transacción aquí.
+                    // El ejecutor se encarga del guardado
+                    // final y CommitAsync.
+
+                    return true;
+                },
+                cancellationToken);
         }
+
+        // =====================================================
+        // 4. TRATAMIENTO DE ERRORES
+        // =====================================================
 
         private static ValidationException TokenInvalido()
         {
             return new ValidationException(
-                RecuperacionPasswordPolicy.MensajeTokenInvalido);
+                RecuperacionPasswordPolicy
+                    .MensajeTokenInvalido);
+        }
+
+        private static void ProcesarErrorIdentity(
+            IdentityResult resultado)
+        {
+            var error = resultado.Errors.FirstOrDefault();
+
+            switch (error?.Code)
+            {
+                case "InvalidToken":
+                    throw TokenInvalido();
+
+                case "ConcurrencyFailure":
+                    throw new AuthException(
+                        AuthErrorCodes.ConflictoConcurrencia,
+                        "La cuenta o la recuperación fueron " +
+                        "modificadas por otra operación. " +
+                        "Intente nuevamente.",
+                        409);
+
+                case "PasswordTooShort":
+                    throw new ValidationException(
+                        "La contraseña debe tener al menos 8 caracteres.");
+
+                case "PasswordRequiresNonAlphanumeric":
+                    throw new ValidationException(
+                        "La contraseña debe contener " +
+                        "un carácter especial.");
+
+                case "PasswordRequiresDigit":
+                    throw new ValidationException(
+                        "La contraseña debe contener " +
+                        "al menos un número.");
+
+                case "PasswordRequiresUpper":
+                    throw new ValidationException(
+                        "La contraseña debe contener " +
+                        "una letra mayúscula.");
+
+                case "PasswordRequiresLower":
+                    throw new ValidationException(
+                        "La contraseña debe contener " +
+                        "una letra minúscula.");
+
+                case "PasswordRequiresUniqueChars":
+                    throw new ValidationException(
+                        "La contraseña debe contener " +
+                        "más caracteres distintos.");
+
+                default:
+                    throw new InvalidOperationException(
+                        "No se pudo completar la actualización " +
+                        "de credenciales.");
+            }
         }
     }
 }

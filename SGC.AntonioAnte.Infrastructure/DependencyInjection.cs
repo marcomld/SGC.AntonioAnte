@@ -159,13 +159,23 @@ namespace SGC.AntonioAnte.Infrastructure
 
             services.AddScoped<ITokenService, TokenService>();
 
-            services.AddScoped<ISesionTransactionExecutor,
-                SesionTransactionExecutor>();
+            services.AddScoped<SesionTransactionExecutor>();
+
+            services.AddScoped<ISesionTransactionExecutor>(
+                provider => provider
+                    .GetRequiredService<SesionTransactionExecutor>());
+
+            services.AddScoped<ISecurityTransactionExecutor>(
+                provider => provider
+                    .GetRequiredService<SesionTransactionExecutor>());
 
             services.AddScoped<ISesionService, SesionService>();
+
             services.AddScoped<
                 IDummyPasswordVerifier,
                 DummyPasswordVerifier>();
+
+            services.AddScoped<IRevocacionSesionService, RevocacionSesionService>();
 
             return services;
         }
