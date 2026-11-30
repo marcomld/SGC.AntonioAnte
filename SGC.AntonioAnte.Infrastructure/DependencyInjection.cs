@@ -176,6 +176,8 @@ namespace SGC.AntonioAnte.Infrastructure
                 DummyPasswordVerifier>();
 
             services.AddScoped<IRevocacionSesionService, RevocacionSesionService>();
+            
+            services.AddScoped<IInvalidacionRecuperacionService, InvalidacionRecuperacionService>();
 
             return services;
         }

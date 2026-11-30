@@ -66,6 +66,9 @@ namespace SGC.AntonioAnte.Shared.Constants
         public const string RestablecerPasswordAdmin =
             "RESTABLECER_PASSWORD_ADMIN";
 
+        public const string InvalidarRecuperacionPassword =
+            "INVALIDAR_RECUPERACION_PASSWORD";
+
         // Gestión de usuarios.
         public const string CrearUsuario =
             "CREAR_USUARIO";

@@ -2,8 +2,11 @@
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
+using SGC.AntonioAnte.Shared.Constants;
 using SGC.AntonioAnte.Shared.DTOs.Common;
 using System;
 using System.Linq;
@@ -12,7 +15,10 @@ using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 {
-    // 1. COMMAND (record posicional e inmutable)
+    // =====================================================
+    // 1. COMMAND
+    // =====================================================
+
     public record UpdateUsuarioCommand(
         Guid Id,
         string Nombres,
@@ -21,89 +27,425 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         Guid? DepartamentoId
     ) : IRequest<OperacionResultadoDto>;
 
-    // 2. VALIDATOR (FluentValidation)
-    public class UpdateUsuarioCommandValidator : AbstractValidator<UpdateUsuarioCommand>
+    // =====================================================
+    // 2. VALIDATOR
+    // =====================================================
+
+    public class UpdateUsuarioCommandValidator
+        : AbstractValidator<UpdateUsuarioCommand>
     {
         public UpdateUsuarioCommandValidator()
         {
             RuleFor(x => x.Id)
-                .NotEmpty().WithMessage("El identificador del funcionario es obligatorio.");
+                .NotEmpty()
+                .WithMessage(
+                    "El identificador del funcionario es obligatorio.");
 
             RuleFor(x => x.Nombres)
-                .NotEmpty().WithMessage("Los nombres del funcionario son obligatorios.")
-                .MaximumLength(150).WithMessage("Los nombres no pueden exceder los 150 caracteres.");
+                .NotEmpty()
+                .WithMessage(
+                    "Los nombres del funcionario son obligatorios.")
+                .MaximumLength(150)
+                .WithMessage(
+                    "Los nombres no pueden exceder los 150 caracteres.");
 
             RuleFor(x => x.Apellidos)
-                .NotEmpty().WithMessage("Los apellidos del funcionario son obligatorios.")
-                .MaximumLength(150).WithMessage("Los apellidos no pueden exceder los 150 caracteres.");
+                .NotEmpty()
+                .WithMessage(
+                    "Los apellidos del funcionario son obligatorios.")
+                .MaximumLength(150)
+                .WithMessage(
+                    "Los apellidos no pueden exceder los 150 caracteres.");
 
             RuleFor(x => x.Email)
-                .NotEmpty().WithMessage("El correo electrónico es obligatorio.")
-                .EmailAddress().WithMessage("El formato del correo electrónico no es válido.");
+                .NotEmpty()
+                .WithMessage(
+                    "El correo electrónico es obligatorio.")
+                .EmailAddress()
+                .WithMessage(
+                    "El formato del correo electrónico no es válido.")
+                .MaximumLength(256);
 
             RuleFor(x => x.DepartamentoId)
-                .NotEmpty().WithMessage("El departamento es obligatorio.");
+                .NotEmpty()
+                .WithMessage(
+                    "El departamento es obligatorio.");
         }
     }
 
+    // =====================================================
     // 3. HANDLER
-    public class UpdateUsuarioCommandHandler : IRequestHandler<UpdateUsuarioCommand, OperacionResultadoDto>
+    // =====================================================
+
+    public class UpdateUsuarioCommandHandler
+        : IRequestHandler<
+            UpdateUsuarioCommand,
+            OperacionResultadoDto>
     {
-        private readonly UserManager<Usuario> _userManager;
-        private readonly IApplicationDbContext _context;
+        private readonly ISecurityTransactionExecutor _executor;
+
+        private readonly IRevocacionSesionService
+            _revocacionService;
+
+        private readonly IInvalidacionRecuperacionService
+            _invalidacionService;
+
+        private readonly ICurrentUserService
+            _currentUserService;
 
         public UpdateUsuarioCommandHandler(
-            UserManager<Usuario> userManager,
-            IApplicationDbContext context)
+            ISecurityTransactionExecutor executor,
+            IRevocacionSesionService revocacionService,
+            IInvalidacionRecuperacionService invalidacionService,
+            ICurrentUserService currentUserService)
         {
-            _userManager = userManager;
-            _context = context;
+            _executor = executor;
+            _revocacionService = revocacionService;
+            _invalidacionService = invalidacionService;
+            _currentUserService = currentUserService;
         }
 
-        public async Task<OperacionResultadoDto> Handle(UpdateUsuarioCommand request, CancellationToken cancellationToken)
+        public Task<OperacionResultadoDto> Handle(
+            UpdateUsuarioCommand request,
+            CancellationToken cancellationToken)
         {
-            var usuario = await _userManager.FindByIdAsync(request.Id.ToString());
-            if (usuario == null)
+            var actorId =
+                _currentUserService.UsuarioIdGuid;
+
+            if (!actorId.HasValue)
             {
-                return OperacionResultadoDto.Fallo("El funcionario especificado no existe en el sistema.");
+                throw new AuthException(
+                    AuthErrorCodes.TokenInvalido,
+                    "No existe una identidad autenticada.",
+                    401);
             }
 
-            // 1. Cargar la entidad Departamento para enlazar la propiedad de navegación
-            Departamento? departamentoObj = null;
-            if (request.DepartamentoId.HasValue && request.DepartamentoId != Guid.Empty)
-            {
-                departamentoObj = await _context.Departamentos
-                    .FirstOrDefaultAsync(d => d.Id == request.DepartamentoId.Value, cancellationToken);
-
-                if (departamentoObj == null)
+            return _executor.ExecuteAsync(
+                request.Id,
+                async (context, userManager, ct) =>
                 {
-                    return OperacionResultadoDto.Fallo("El departamento municipal seleccionado no existe.");
-                }
-            }
+                    // =====================================
+                    // 1. CONSULTAR FUNCIONARIO
+                    // =====================================
 
-            // 2. Asignar los nuevos valores
-            usuario.Nombres = request.Nombres.Trim();
-            usuario.Apellidos = request.Apellidos.Trim();
-            usuario.Email = request.Email.Trim();
-            usuario.DepartamentoId = departamentoObj?.Id;
-            usuario.Departamento = departamentoObj; // 🔹 Permite que la auditoría automática extraiga el Nombre del departamento
+                    var usuario = await userManager
+                        .FindByIdAsync(request.Id.ToString());
 
-            // 3. Guardar cambios usando Identity
-            var result = await _userManager.UpdateAsync(usuario);
-            if (!result.Succeeded)
+                    if (usuario == null)
+                    {
+                        return OperacionResultadoDto.Fallo(
+                            "El funcionario especificado no existe.");
+                    }
+
+                    // =====================================
+                    // 2. PROTEGER CUENTAS PRIVILEGIADAS
+                    // =====================================
+
+                    var esSuperAdmin = await userManager
+                        .IsInRoleAsync(usuario, "SuperAdmin");
+
+                    var esAdminSistemas = await userManager
+                        .IsInRoleAsync(usuario, "AdminSistemas");
+
+                    if (esSuperAdmin || esAdminSistemas)
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.AccesoDenegado,
+                            "Las cuentas administrativas requieren " +
+                            "un procedimiento específico.",
+                            403);
+                    }
+
+                    // =====================================
+                    // 3. NORMALIZAR DATOS
+                    // =====================================
+
+                    var nombres = request.Nombres.Trim();
+
+                    var apellidos = request.Apellidos.Trim();
+
+                    var email = request.Email.Trim();
+
+                    var emailNormalizado =
+                        userManager.NormalizeEmail(email);
+
+                    var emailAnteriorNormalizado =
+                        userManager.NormalizeEmail(usuario.Email);
+
+                    // =====================================
+                    // 4. DETECTAR CAMBIOS
+                    // =====================================
+
+                    var cambioNombres =
+                        usuario.Nombres != nombres;
+
+                    var cambioApellidos =
+                        usuario.Apellidos != apellidos;
+
+                    var cambioEmail =
+                        !string.Equals(
+                            emailAnteriorNormalizado,
+                            emailNormalizado,
+                            StringComparison.Ordinal);
+
+                    var cambioDepartamento =
+                        usuario.DepartamentoId !=
+                            request.DepartamentoId;
+
+                    if (!cambioNombres &&
+                        !cambioApellidos &&
+                        !cambioEmail &&
+                        !cambioDepartamento)
+                    {
+                        return OperacionResultadoDto.Exito(
+                            "No se detectaron cambios en el funcionario.",
+                            usuario.Id);
+                    }
+
+                    // =====================================
+                    // 5. VALIDAR CAMBIO DE CORREO
+                    // =====================================
+
+                    if (cambioEmail)
+                    {
+                        var actor = await userManager
+                            .FindByIdAsync(
+                                actorId.Value.ToString());
+
+                        if (actor == null ||
+                            !actor.EstadoActivo ||
+                            !await userManager.IsInRoleAsync(
+                                actor,
+                                "SuperAdmin"))
+                        {
+                            throw new AuthException(
+                                AuthErrorCodes.AccesoDenegado,
+                                "No posee autorización para modificar " +
+                                "el correo de recuperación.",
+                                403);
+                        }
+
+                        var usuarioConCorreo =
+                            await userManager
+                                .FindByEmailAsync(email);
+
+                        if (usuarioConCorreo != null &&
+                            usuarioConCorreo.Id != usuario.Id)
+                        {
+                            return OperacionResultadoDto.Fallo(
+                                "El correo electrónico ya se " +
+                                "encuentra registrado.");
+                        }
+                    }
+
+                    // =====================================
+                    // 6. VALIDAR DEPARTAMENTO
+                    // =====================================
+
+                    Departamento? departamentoObj = null;
+
+                    if (request.DepartamentoId.HasValue)
+                    {
+                        departamentoObj = await context
+                            .Departamentos
+                            .FirstOrDefaultAsync(
+                                d => d.Id ==
+                                    request.DepartamentoId.Value,
+                                ct);
+
+                        if (departamentoObj == null)
+                        {
+                            return OperacionResultadoDto.Fallo(
+                                "El departamento municipal " +
+                                "seleccionado no existe.");
+                        }
+
+                        if (cambioDepartamento &&
+                            !departamentoObj.EstadoActivo)
+                        {
+                            return OperacionResultadoDto.Fallo(
+                                "No se puede asignar un departamento " +
+                                "que se encuentra inactivo.");
+                        }
+                    }
+
+                    // =====================================
+                    // 7. ASIGNAR VALORES
+                    // =====================================
+
+                    usuario.Nombres = nombres;
+                    usuario.Apellidos = apellidos;
+
+                    if (cambioEmail)
+                    {
+                        usuario.Email = email;
+
+                        // Un correo diferente no debe conservar
+                        // la confirmación del correo anterior.
+                        usuario.EmailConfirmed = false;
+                    }
+
+                    if (cambioDepartamento)
+                    {
+                        usuario.DepartamentoId =
+                            departamentoObj?.Id;
+
+                        usuario.Departamento =
+                            departamentoObj;
+                    }
+
+                    // =====================================
+                    // 8. PREPARAR REVOCACIONES
+                    // =====================================
+
+                    var requiereRevocacion =
+                        cambioEmail || cambioDepartamento;
+
+                    var sesionesRevocadas = 0;
+
+                    var recuperacionInvalidada = false;
+
+                    var ahora = DateTime.UtcNow;
+
+                    if (requiereRevocacion)
+                    {
+                        var motivo = cambioEmail
+                            ? MotivosRevocacionSesion.CambioCorreo
+                            : MotivosRevocacionSesion
+                                .CambioDepartamento;
+
+                        sesionesRevocadas =
+                            await _revocacionService
+                                .PrepararRevocacionAsync(
+                                    context,
+                                    usuario.Id,
+                                    motivo,
+                                    ahora,
+                                    ct);
+
+                        recuperacionInvalidada =
+                            await _invalidacionService
+                                .PrepararInvalidacionAsync(
+                                    context,
+                                    usuario.Id,
+                                    ahora,
+                                    ct);
+
+                        if (recuperacionInvalidada)
+                        {
+                            context.Auditorias.Add(
+                                new Auditoria
+                                {
+                                    UsuarioId = actorId,
+
+                                    Accion = AuditActions
+                                        .InvalidarRecuperacionPassword,
+
+                                    Entidad = "Usuario",
+
+                                    EntidadId =
+                                        usuario.Id.ToString(),
+
+                                    DatosAdicionales =
+                                        "Recuperación invalidada " +
+                                        $"por modificación de seguridad: {motivo}.",
+
+                                    DireccionIp =
+                                        _currentUserService.IpAddress,
+
+                                    Navegador =
+                                        _currentUserService.UserAgent,
+
+                                    FechaCreacion = ahora
+                                });
+                        }
+                    }
+
+                    // =====================================
+                    // 9. ACTUALIZAR MEDIANTE IDENTITY
+                    // =====================================
+
+                    IdentityResult resultado;
+
+                    if (requiereRevocacion)
+                    {
+                        resultado = await userManager
+                            .UpdateSecurityStampAsync(usuario);
+                    }
+                    else
+                    {
+                        resultado = await userManager
+                            .UpdateAsync(usuario);
+                    }
+
+                    if (!resultado.Succeeded)
+                    {
+                        ProcesarErrorIdentity(resultado);
+                    }
+
+                    // ApplicationDbContext se encarga de
+                    // auditar las propiedades modificadas.
+                    //
+                    // El ejecutor confirma todos los cambios
+                    // dentro de la misma transacción.
+
+                    return OperacionResultadoDto.Exito(
+                        $"Datos del funcionario " +
+                        $"'{usuario.Nombres} {usuario.Apellidos}' " +
+                        "actualizados correctamente.",
+                        usuario.Id,
+                        new
+                        {
+                            CambioEmail = cambioEmail,
+
+                            CambioDepartamento =
+                                cambioDepartamento,
+
+                            SesionesRevocadas =
+                                sesionesRevocadas,
+
+                            RecuperacionInvalidada =
+                                recuperacionInvalidada
+                        });
+                },
+                cancellationToken);
+        }
+
+        // =====================================================
+        // 4. TRATAMIENTO DE ERRORES
+        // =====================================================
+
+        private static void ProcesarErrorIdentity(
+            IdentityResult resultado)
+        {
+            var error =
+                resultado.Errors.FirstOrDefault();
+
+            switch (error?.Code)
             {
-                var errorBase = result.Errors.FirstOrDefault();
-                string mensajeTraducido = errorBase?.Code switch
-                {
-                    "DuplicateUserName" => "La identificación (Cédula) ingresada ya pertenece a otro funcionario.",
-                    "DuplicateEmail" => $"El correo electrónico '{request.Email}' ya se encuentra registrado por otro funcionario.",
-                    _ => errorBase?.Description ?? "No se pudieron actualizar los datos del funcionario."
-                };
+                case "DuplicateUserName":
+                    throw new ValidationException(
+                        "La identificación ya se encuentra registrada.");
 
-                return OperacionResultadoDto.Fallo(mensajeTraducido);
+                case "DuplicateEmail":
+                    throw new ValidationException(
+                        "El correo electrónico ya se encuentra registrado.");
+
+                case "InvalidEmail":
+                    throw new ValidationException(
+                        "El correo electrónico no es válido.");
+
+                case "ConcurrencyFailure":
+                    throw new AuthException(
+                        AuthErrorCodes.ConflictoConcurrencia,
+                        "El funcionario fue modificado por otra operación.",
+                        409);
+
+                default:
+                    throw new InvalidOperationException(
+                        "No se pudieron actualizar los datos " +
+                        "del funcionario.");
             }
-
-            return OperacionResultadoDto.Exito($"Datos del funcionario '{usuario.Nombres} {usuario.Apellidos}' actualizados correctamente.");
         }
     }
 }
