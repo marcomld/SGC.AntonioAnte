@@ -22,6 +22,7 @@ var apiUrlBase = "https://localhost:7245";
 // 1. Registros Core de Seguridad y Utilidades
 builder.Services.AddScoped<ILocalStorageService, LocalStorageService>();
 builder.Services.AddAuthorizationCore();
+builder.Services.AddSingleton<AuthSessionState>();
 builder.Services.AddScoped<AuthenticationStateProvider, CustomAuthStateProvider>();
 
 // Registro del Servicio de Usuarios (NUEVO)
