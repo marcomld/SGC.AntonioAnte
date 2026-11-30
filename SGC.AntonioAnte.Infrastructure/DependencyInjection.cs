@@ -154,7 +154,7 @@ namespace SGC.AntonioAnte.Infrastructure
             services.AddTransient<IEmailService, EmailService>();
 
             // =====================================================
-            // SERVICIOS DE AUTENTICACIÓN Y SESIONES
+            // SERVICIOS DE AUTENTICACIÓN Y SEGURIDAD
             // =====================================================
 
             services.AddScoped<ITokenService, TokenService>();
@@ -169,15 +169,31 @@ namespace SGC.AntonioAnte.Infrastructure
                 provider => provider
                     .GetRequiredService<SesionTransactionExecutor>());
 
+            services.AddScoped<IAuthorizationTransactionExecutor>(
+                provider => provider
+                    .GetRequiredService<SesionTransactionExecutor>());
+
             services.AddScoped<ISesionService, SesionService>();
+
+            services.AddScoped<
+                IRevocacionSesionService,
+                RevocacionSesionService>();
+
+            services.AddScoped<
+                IInvalidacionRecuperacionService,
+                InvalidacionRecuperacionService>();
+
+            services.AddScoped<
+                IInvalidacionAutorizacionService,
+                InvalidacionAutorizacionService>();
+
+            services.AddScoped<
+                IAdministracionAccesosService,
+                AdministracionAccesosService>();
 
             services.AddScoped<
                 IDummyPasswordVerifier,
                 DummyPasswordVerifier>();
-
-            services.AddScoped<IRevocacionSesionService, RevocacionSesionService>();
-            
-            services.AddScoped<IInvalidacionRecuperacionService, InvalidacionRecuperacionService>();
 
             return services;
         }

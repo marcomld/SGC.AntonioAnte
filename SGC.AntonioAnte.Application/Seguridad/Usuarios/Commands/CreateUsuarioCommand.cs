@@ -5,6 +5,9 @@ using Microsoft.EntityFrameworkCore;
 using SGC.AntonioAnte.Application.Common.Interfaces;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.Application.Common.Exceptions;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Linq;
 using System.Threading;
@@ -43,11 +46,13 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
             RuleFor(x => x.Email)
                 .NotEmpty().WithMessage("El correo electrónico institucional es obligatorio.")
-                .EmailAddress().WithMessage("El formato del correo electrónico no es válido.");
+                .EmailAddress().WithMessage("El formato del correo electrónico no es válido.")
+                .MaximumLength(256).WithMessage("El correo electrónico no puede exceder los 256 caracteres.");
 
             RuleFor(x => x.Password)
                 .NotEmpty().WithMessage("La contraseña es obligatoria.")
-                .MinimumLength(8).WithMessage("La contraseña debe tener al menos 8 caracteres.");
+                .MinimumLength(8).WithMessage("La contraseña debe tener al menos 8 caracteres.")
+                .MaximumLength(256).WithMessage("La contraseña no puede exceder los 256 caracteres.");
 
             RuleFor(x => x.RolAsignado)
                 .NotEmpty().WithMessage("Debe asignar un rol base al funcionario.");
@@ -85,87 +90,243 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
     }
 
     // 3. HANDLER
-    public class CreateUsuarioCommandHandler : IRequestHandler<CreateUsuarioCommand, OperacionResultadoDto>
+    public class CreateUsuarioCommandHandler
+    : IRequestHandler<
+        CreateUsuarioCommand,
+        OperacionResultadoDto>
     {
-        private readonly UserManager<Usuario> _userManager;
-        private readonly RoleManager<Rol> _roleManager;
-        private readonly IApplicationDbContext _context;
+        private readonly IAuthorizationTransactionExecutor
+            _executor;
+
+        private readonly ICurrentUserService
+            _currentUserService;
 
         public CreateUsuarioCommandHandler(
-            UserManager<Usuario> userManager,
-            RoleManager<Rol> roleManager,
-            IApplicationDbContext context)
+            IAuthorizationTransactionExecutor executor,
+            ICurrentUserService currentUserService)
         {
-            _userManager = userManager;
-            _roleManager = roleManager;
-            _context = context;
+            _executor = executor;
+            _currentUserService = currentUserService;
         }
 
-        public async Task<OperacionResultadoDto> Handle(CreateUsuarioCommand request, CancellationToken cancellationToken)
+        public Task<OperacionResultadoDto> Handle(
+            CreateUsuarioCommand request,
+            CancellationToken cancellationToken)
         {
-            var rolTrim = request.RolAsignado.Trim();
-
-            // 1. Validar que el rol exista en la base de datos
-            var roleExists = await _roleManager.RoleExistsAsync(rolTrim);
-            if (!roleExists)
-            {
-                return OperacionResultadoDto.Fallo($"El rol '{rolTrim}' no está registrado en el sistema.");
-            }
-
-            // 2. Validar y cargar el objeto Departamento desde EF Core
-            Departamento? departamentoObj = null;
-            if (request.DepartamentoId.HasValue && request.DepartamentoId != Guid.Empty)
-            {
-                departamentoObj = await _context.Departamentos
-                    .FirstOrDefaultAsync(d => d.Id == request.DepartamentoId.Value, cancellationToken);
-
-                if (departamentoObj == null)
+            return _executor.ExecuteAsync(
+                async (context, userManager, roleManager, ct) =>
                 {
-                    return OperacionResultadoDto.Fallo("El departamento municipal seleccionado no existe.");
-                }
-            }
+                    var actorId =
+                        _currentUserService.UsuarioIdGuid;
 
-            // 3. Mapear la entidad de dominio asociando el departamento cargado
-            var cedulaTrim = request.Identificacion.Trim();
-            var nuevoUsuario = new Usuario
-            {
-                Id = Guid.NewGuid(),
-                UserName = cedulaTrim,
-                Identificacion = cedulaTrim,
-                Nombres = request.Nombres.Trim(),
-                Apellidos = request.Apellidos.Trim(),
-                Email = request.Email.Trim(),
-                DepartamentoId = departamentoObj?.Id,
-                Departamento = departamentoObj, // 🔹 Asignamos el objeto para que el interceptor de auditoría pueda leer su Nombre
-                EstadoActivo = true,
-                FechaCreacion = DateTime.UtcNow
-            };
+                    var sesionId =
+                        _currentUserService.SesionId;
 
-            // 4. Crear el usuario en ASP.NET Core Identity
-            var result = await _userManager.CreateAsync(nuevoUsuario, request.Password);
+                    if (!actorId.HasValue ||
+                        !sesionId.HasValue)
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.TokenInvalido,
+                            "No existe una identidad autenticada.",
+                            401);
+                    }
 
-            if (!result.Succeeded)
-            {
-                var errorBase = result.Errors.FirstOrDefault();
-                string mensajeTraducido = errorBase?.Code switch
-                {
-                    "DuplicateUserName" => "La identificación (Cédula) ingresada ya pertenece a un funcionario registrado.",
-                    "DuplicateEmail" => "El correo electrónico institucional ya se encuentra registrado.",
-                    "PasswordTooShort" => "La contraseña provista no cumple con la longitud mínima de 8 caracteres.",
-                    "PasswordRequiresNonAlphanumeric" => "La contraseña debe contener al menos un carácter especial (!, @, #, etc.).",
-                    "PasswordRequiresDigit" => "La contraseña debe contener al menos un número (0-9).",
-                    "PasswordRequiresUpper" => "La contraseña debe contener al menos una letra mayúscula (A-Z).",
-                    "PasswordRequiresLower" => "La contraseña debe contener al menos una letra minúscula (a-z).",
-                    _ => errorBase?.Description ?? "No se pudo procesar el alta del funcionario en la base de datos."
-                };
+                    var actor = await userManager
+                        .FindByIdAsync(actorId.Value.ToString());
 
-                return OperacionResultadoDto.Fallo(mensajeTraducido);
-            }
+                    if (actor == null ||
+                        !actor.EstadoActivo)
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.AccesoDenegado,
+                            "La cuenta administrativa no está autorizada.",
+                            403);
+                    }
 
-            // 5. Asignar el rol inicial al usuario
-            await _userManager.AddToRoleAsync(nuevoUsuario, rolTrim);
+                    var ahora = DateTime.UtcNow;
 
-            return OperacionResultadoDto.Exito($"Funcionario '{nuevoUsuario.Nombres} {nuevoUsuario.Apellidos}' registrado exitosamente con el rol '{rolTrim}'.");
+                    var sesionValida =
+                        await context.SesionesUsuario
+                            .AsNoTracking()
+                            .AnyAsync(x =>
+                                x.Id == sesionId.Value &&
+                                x.UsuarioId == actorId.Value &&
+                                x.FechaRevocacion == null &&
+                                x.FechaExpiracion > ahora &&
+                                x.SecurityStamp == actor.SecurityStamp,
+                                ct);
+
+                    if (!sesionValida)
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.SesionRevocada,
+                            "La sesión administrativa no es válida.",
+                            401);
+                    }
+
+                    var esAdministrador =
+                        await userManager.IsInRoleAsync(
+                            actor, "SuperAdmin")
+                        ||
+                        await userManager.IsInRoleAsync(
+                            actor, "AdminSistemas");
+
+                    if (!esAdministrador)
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.AccesoDenegado,
+                            "No posee autorización para crear funcionarios.",
+                            403);
+                    }
+
+                    // 1. Validar rol inicial.
+
+                    var rol = await roleManager
+                        .FindByNameAsync(
+                            request.RolAsignado.Trim());
+
+                    if (rol == null)
+                    {
+                        return OperacionResultadoDto.Fallo(
+                            "El rol especificado no existe.");
+                    }
+
+                    var nombreRol = rol.Name!;
+
+                    // Restricción provisional.
+                    // Las cuentas privilegiadas se administrarán
+                    // mediante un procedimiento específico.
+
+                    if (string.Equals(
+                            nombreRol,
+                            "SuperAdmin",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(
+                            nombreRol,
+                            "AdminSistemas",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new AuthException(
+                            AuthErrorCodes.AccesoDenegado,
+                            "Las cuentas administrativas requieren " +
+                            "un procedimiento específico.",
+                            403);
+                    }
+
+                    // 2. Validar departamento.
+
+                    Departamento? departamento = null;
+
+                    if (request.DepartamentoId.HasValue &&
+                        request.DepartamentoId != Guid.Empty)
+                    {
+                        departamento =
+                            await context.Departamentos
+                                .FirstOrDefaultAsync(
+                                    x => x.Id ==
+                                        request.DepartamentoId.Value,
+                                    ct);
+
+                        if (departamento == null ||
+                            !departamento.EstadoActivo)
+                        {
+                            return OperacionResultadoDto.Fallo(
+                                "El departamento no existe o está inactivo.");
+                        }
+                    }
+
+                    // 3. Preparar funcionario.
+
+                    var identificacion =
+                        request.Identificacion.Trim();
+
+                    var nuevoUsuario = new Usuario
+                    {
+                        Id = Guid.NewGuid(),
+
+                        UserName = identificacion,
+
+                        Identificacion = identificacion,
+
+                        Nombres = request.Nombres.Trim(),
+
+                        Apellidos = request.Apellidos.Trim(),
+
+                        Email = request.Email.Trim(),
+
+                        DepartamentoId = departamento?.Id,
+
+                        Departamento = departamento,
+
+                        EstadoActivo = true,
+
+                        FechaCreacion = ahora
+                    };
+
+                    // 4. Crear mediante Identity.
+
+                    var resultado = await userManager
+                        .CreateAsync(
+                            nuevoUsuario,
+                            request.Password);
+
+                    if (!resultado.Succeeded)
+                    {
+                        var error = resultado.Errors
+                            .FirstOrDefault();
+
+                        var mensaje = error?.Code switch
+                        {
+                            "DuplicateUserName" =>
+                                "La identificación ya está registrada.",
+
+                            "DuplicateEmail" =>
+                                "El correo electrónico ya está registrado.",
+
+                            "PasswordTooShort" =>
+                                "La contraseña debe tener al menos 8 caracteres.",
+
+                            "PasswordRequiresNonAlphanumeric" =>
+                                "La contraseña debe contener un carácter especial.",
+
+                            "PasswordRequiresDigit" =>
+                                "La contraseña debe contener un número.",
+
+                            "PasswordRequiresUpper" =>
+                                "La contraseña debe contener una mayúscula.",
+
+                            "PasswordRequiresLower" =>
+                                "La contraseña debe contener una minúscula.",
+
+                            _ => "No se pudo registrar al funcionario."
+                        };
+
+                        // Lanzar excepción para evitar confirmar
+                        // cualquier cambio parcial.
+
+                        throw new ValidationException(mensaje);
+                    }
+
+                    // 5. Asignar el rol dentro de la misma transacción.
+
+                    var resultadoRol = await userManager
+                        .AddToRoleAsync(
+                            nuevoUsuario,
+                            nombreRol);
+
+                    if (!resultadoRol.Succeeded)
+                    {
+                        throw new InvalidOperationException(
+                            "No se pudo asignar el rol inicial. " +
+                            "La creación del funcionario fue cancelada.");
+                    }
+
+                    return OperacionResultadoDto.Exito(
+                        $"Funcionario '{nuevoUsuario.Nombres} " +
+                        $"{nuevoUsuario.Apellidos}' registrado correctamente.",
+                        nuevoUsuario.Id);
+                },
+                cancellationToken);
         }
     }
 }

@@ -1,7 +1,6 @@
 ﻿using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SGC.AntonioAnte.Application.Seguridad.Roles.Command;
 using SGC.AntonioAnte.Application.Seguridad.Roles.Commands;
 using SGC.AntonioAnte.Application.Seguridad.Roles.Queries;
 

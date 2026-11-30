@@ -2,6 +2,7 @@
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Shared.DTOs.Common;
 using System;
@@ -35,57 +36,28 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
     }
 
     // 3. HANDLER
-    public class AsignarPermisoUsuarioCommandHandler : IRequestHandler<AsignarPermisoUsuarioCommand, OperacionResultadoDto>
+    public class AsignarPermisoUsuarioCommandHandler
+    : IRequestHandler<
+        AsignarPermisoUsuarioCommand,
+        OperacionResultadoDto>
     {
-        private readonly UserManager<Usuario> _userManager;
-        private readonly IApplicationDbContext _context;
-        private readonly ICurrentUserService _currentUserService;
+        private readonly IAdministracionAccesosService _accesos;
 
         public AsignarPermisoUsuarioCommandHandler(
-            UserManager<Usuario> userManager,
-            IApplicationDbContext context,
-            ICurrentUserService currentUserService)
+            IAdministracionAccesosService accesos)
         {
-            _userManager = userManager;
-            _context = context;
-            _currentUserService = currentUserService;
+            _accesos = accesos;
         }
 
-        public async Task<OperacionResultadoDto> Handle(AsignarPermisoUsuarioCommand request, CancellationToken cancellationToken)
+        public Task<OperacionResultadoDto> Handle(
+            AsignarPermisoUsuarioCommand request,
+            CancellationToken cancellationToken)
         {
-            var usuario = await _userManager.FindByIdAsync(request.UsuarioId.ToString());
-            if (usuario == null)
-            {
-                return OperacionResultadoDto.Fallo("El funcionario especificado no existe.");
-            }
-
-            var tipoNorm = request.TipoClaim.Trim();
-            var valorNorm = request.ValorClaim.Trim();
-            var nuevoClaim = new Claim(tipoNorm, valorNorm);
-
-            // Persistir directamente en la tabla Seguridad.UsuarioClaims
-            var result = await _userManager.AddClaimAsync(usuario, nuevoClaim);
-            if (!result.Succeeded)
-            {
-                return OperacionResultadoDto.Fallo("No se pudo asignar el permiso granular al funcionario.");
-            }
-
-            // Auditoría explícita
-            _context.Auditorias.Add(new Auditoria
-            {
-                UsuarioId = _currentUserService.UsuarioIdGuid,
-                Accion = "ASIGNAR_PERMISO_USUARIO",
-                Entidad = "Usuario",
-                EntidadId = usuario.Id.ToString(),
-                DatosAdicionales = $"Permiso '{valorNorm}' ({tipoNorm}) asignado al funcionario {usuario.Nombres} {usuario.Apellidos}.",
-                DireccionIp = _currentUserService.IpAddress,
-                Navegador = _currentUserService.UserAgent,
-                FechaCreacion = DateTime.UtcNow
-            });
-
-            await _context.SaveChangesAsync(cancellationToken);
-
-            return OperacionResultadoDto.Exito($"Permiso '{valorNorm}' asignado exitosamente al funcionario '{usuario.Nombres} {usuario.Apellidos}'.");
+            return _accesos.AsignarPermisoUsuarioAsync(
+                request.UsuarioId,
+                request.TipoClaim,
+                request.ValorClaim,
+                cancellationToken);
         }
     }
 }

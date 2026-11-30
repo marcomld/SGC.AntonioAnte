@@ -19,8 +19,12 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 {
     public class SesionTransactionExecutor :
         ISesionTransactionExecutor,
-        ISecurityTransactionExecutor
+        ISecurityTransactionExecutor,
+        IAuthorizationTransactionExecutor
     {
+        private const string AuthorizationLock =
+            "SGC:AUTHORIZATION";
+
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly SessionSettings _settings;
 
@@ -33,7 +37,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         }
 
         // =====================================================
-        // 1. CONTRATO EXISTENTE DE SESIONES
+        // 1. OPERACIONES DE SESIONES
         // =====================================================
 
         public Task<T> ExecuteAsync<T>(
@@ -45,13 +49,14 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         {
             return EjecutarInternamenteAsync(
                 usuarioId,
+                false,
                 (context, provider, ct) =>
                     operacion(context, ct),
                 cancellationToken);
         }
 
         // =====================================================
-        // 2. CONTRATO DE OPERACIONES DE SEGURIDAD
+        // 2. OPERACIONES DE SEGURIDAD POR USUARIO
         // =====================================================
 
         Task<T> ISecurityTransactionExecutor.ExecuteAsync<T>(
@@ -65,6 +70,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         {
             return EjecutarInternamenteAsync(
                 usuarioId,
+                false,
                 (context, provider, ct) =>
                 {
                     var userManager = provider
@@ -79,11 +85,45 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         }
 
         // =====================================================
-        // 3. EJECUCIÓN TRANSACCIONAL COMPARTIDA
+        // 3. OPERACIONES ADMINISTRATIVAS DE AUTORIZACIÓN
+        // =====================================================
+
+        Task<T> IAuthorizationTransactionExecutor.ExecuteAsync<T>(
+            Func<
+                IApplicationDbContext,
+                UserManager<Usuario>,
+                RoleManager<Rol>,
+                CancellationToken,
+                Task<T>> operacion,
+            CancellationToken cancellationToken)
+        {
+            return EjecutarInternamenteAsync(
+                null,
+                true,
+                (context, provider, ct) =>
+                {
+                    var userManager = provider
+                        .GetRequiredService<UserManager<Usuario>>();
+
+                    var roleManager = provider
+                        .GetRequiredService<RoleManager<Rol>>();
+
+                    return operacion(
+                        context,
+                        userManager,
+                        roleManager,
+                        ct);
+                },
+                cancellationToken);
+        }
+
+        // =====================================================
+        // 4. EJECUCIÓN TRANSACCIONAL COMPARTIDA
         // =====================================================
 
         private async Task<T> EjecutarInternamenteAsync<T>(
-            Guid usuarioId,
+            Guid? usuarioId,
+            bool autorizacionExclusiva,
             Func<
                 ApplicationDbContext,
                 IServiceProvider,
@@ -102,53 +142,69 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                 strategyContext.Database
                     .CreateExecutionStrategy();
 
-            return await strategy.ExecuteAsync(
-                async () =>
+            return await strategy.ExecuteAsync(async () =>
+            {
+                cancellationToken
+                    .ThrowIfCancellationRequested();
+
+                await using var scope =
+                    _scopeFactory.CreateAsyncScope();
+
+                var provider = scope.ServiceProvider;
+
+                var context = provider
+                    .GetRequiredService<ApplicationDbContext>();
+
+                await using var transaction =
+                    await context.Database
+                        .BeginTransactionAsync(
+                            IsolationLevel.ReadCommitted,
+                            cancellationToken);
+
+                // PRIMERO: bloqueo general de autorización.
+
+                await AdquirirBloqueoAsync(
+                    context,
+                    AuthorizationLock,
+                    autorizacionExclusiva
+                        ? "Exclusive"
+                        : "Shared",
+                    cancellationToken);
+
+                // SEGUNDO: bloqueo individual, si corresponde.
+
+                if (usuarioId.HasValue)
                 {
-                    cancellationToken
-                        .ThrowIfCancellationRequested();
-
-                    await using var scope =
-                        _scopeFactory.CreateAsyncScope();
-
-                    var provider = scope.ServiceProvider;
-
-                    var context = provider
-                        .GetRequiredService<ApplicationDbContext>();
-
-                    await using var transaction =
-                        await context.Database
-                            .BeginTransactionAsync(
-                                IsolationLevel.ReadCommitted,
-                                cancellationToken);
-
                     await AdquirirBloqueoAsync(
                         context,
-                        usuarioId,
+                        $"SGC:SESSION:{usuarioId.Value:D}",
+                        "Exclusive",
                         cancellationToken);
+                }
 
-                    var resultado = await operacion(
-                        context,
-                        provider,
-                        cancellationToken);
+                var resultado = await operacion(
+                    context,
+                    provider,
+                    cancellationToken);
 
-                    await context.SaveChangesAsync(
-                        cancellationToken);
+                await context.SaveChangesAsync(
+                    cancellationToken);
 
-                    await transaction.CommitAsync(
-                        cancellationToken);
+                await transaction.CommitAsync(
+                    cancellationToken);
 
-                    return resultado;
-                });
+                return resultado;
+            });
         }
 
         // =====================================================
-        // 4. BLOQUEO TRANSACCIONAL POR USUARIO
+        // 5. BLOQUEOS SQL SERVER
         // =====================================================
 
         private async Task AdquirirBloqueoAsync(
             ApplicationDbContext context,
-            Guid usuarioId,
+            string recurso,
+            string modo,
             CancellationToken cancellationToken)
         {
             var connection =
@@ -166,20 +222,31 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                 EXEC @Resultado = sp_getapplock
                     @Resource = @Recurso,
-                    @LockMode = 'Exclusive',
+                    @LockMode = @Modo,
                     @LockOwner = 'Transaction',
                     @LockTimeout = @TiempoEspera;
 
                 SELECT @Resultado;";
 
-            var recurso = command.CreateParameter();
+            var parametroRecurso =
+                command.CreateParameter();
 
-            recurso.ParameterName = "@Recurso";
+            parametroRecurso.ParameterName =
+                "@Recurso";
 
-            recurso.Value =
-                $"SGC:SESSION:{usuarioId:D}";
+            parametroRecurso.Value = recurso;
 
-            command.Parameters.Add(recurso);
+            command.Parameters.Add(
+                parametroRecurso);
+
+            var parametroModo =
+                command.CreateParameter();
+
+            parametroModo.ParameterName = "@Modo";
+
+            parametroModo.Value = modo;
+
+            command.Parameters.Add(parametroModo);
 
             var timeout = command.CreateParameter();
 

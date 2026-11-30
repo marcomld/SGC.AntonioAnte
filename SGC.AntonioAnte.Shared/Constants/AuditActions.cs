@@ -132,5 +132,17 @@ namespace SGC.AntonioAnte.Shared.Constants
 
         public const string EliminarPredio =
             "ELIMINAR_PREDIO";
+
+        public const string ActualizarRol =
+            "ACTUALIZAR_ROL";
+
+        public const string ActualizarPermisosRol =
+            "ACTUALIZAR_PERMISOS_ROL";
+
+        public const string ActualizarPermisosDirectosUsuario =
+            "ACTUALIZAR_PERMISOS_DIRECTOS_USUARIO";
+
+        public const string AsignarPermisoUsuario =
+            "ASIGNAR_PERMISO_USUARIO";
     }
 }
