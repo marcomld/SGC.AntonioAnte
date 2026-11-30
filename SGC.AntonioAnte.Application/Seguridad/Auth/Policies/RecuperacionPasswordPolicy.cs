@@ -10,16 +10,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Policies
 {
     public static class RecuperacionPasswordPolicy
     {
-        public const int LongitudOtp = 6;
-
-        public const int MinutosVigenciaOtp = 5;
-
-        public const int MinutosVigenciaResetToken = 10;
-
-        public const int MaximoIntentos = 5;
-
-        public const int SegundosReenvio = 120;
-
         public const string PropositoProteccionOtp =
             "SGC.Seguridad.RecuperacionPassword.OTP.v1";
 
@@ -32,7 +22,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Policies
             "o ha expirado.";
 
         public const string MensajeSolicitud =
-            "Si el correo está registrado y habilitado, " +
+            "Si el correo se encuentra registrado y autorizado, " +
             "recibirá un código de recuperación.";
 
         public static string GenerarOtp()

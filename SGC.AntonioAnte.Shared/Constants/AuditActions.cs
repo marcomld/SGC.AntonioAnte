@@ -144,5 +144,14 @@ namespace SGC.AntonioAnte.Shared.Constants
 
         public const string AsignarPermisoUsuario =
             "ASIGNAR_PERMISO_USUARIO";
+
+        public const string OtpIntentosAgotados =
+            "OTP_INTENTOS_AGOTADOS";
+
+        public const string OtpCorreoEnviado =
+            "OTP_CORREO_ENVIADO";
+
+        public const string OtpEnvioFallido =
+            "OTP_ENVIO_FALLIDO";
     }
 }
