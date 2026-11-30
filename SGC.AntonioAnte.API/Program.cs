@@ -12,6 +12,7 @@ using SGC.AntonioAnte.Infrastructure.Persistence;
 using SGC.AntonioAnte.Infrastructure.Persistence.Seeders;
 using SGC.AntonioAnte.Shared.Constants;
 using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.API.Infrastructure.BackgroundServices;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -174,6 +175,13 @@ builder.Services.AddSwaggerGen(options =>
         }
     });
 });
+
+// =====================================================
+// SERVICIOS AUTOMÁTICOS
+// =====================================================
+
+builder.Services.AddHostedService<
+    SeguridadMaintenanceWorker>();
 
 // =====================================================
 // 9. CONSTRUCCIÓN DE LA APLICACIÓN

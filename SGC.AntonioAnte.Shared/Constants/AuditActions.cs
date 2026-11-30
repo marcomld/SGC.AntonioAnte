@@ -153,5 +153,10 @@ namespace SGC.AntonioAnte.Shared.Constants
 
         public const string OtpEnvioFallido =
             "OTP_ENVIO_FALLIDO";
+        public const string MantenimientoSeguridad =
+            "MANTENIMIENTO_SEGURIDAD";
+
+        public const string EliminarCredencialesLegacy =
+            "ELIMINAR_CREDENCIALES_LEGACY";
     }
 }

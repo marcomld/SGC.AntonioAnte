@@ -195,6 +195,16 @@ namespace SGC.AntonioAnte.Infrastructure
                 IDummyPasswordVerifier,
                 DummyPasswordVerifier>();
 
+            services.AddOptions<SeguridadMaintenanceSettings>()
+                .Bind(configuration.GetRequiredSection(
+                    SeguridadMaintenanceSettings.SectionName))
+                .ValidateDataAnnotations()
+                .ValidateOnStart();
+
+            services.AddScoped<
+                ISeguridadMaintenanceService,
+                SeguridadMaintenanceService>();
+
             return services;
         }
     }
