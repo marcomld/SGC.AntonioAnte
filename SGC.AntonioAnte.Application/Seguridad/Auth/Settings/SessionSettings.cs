@@ -25,9 +25,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Settings
         [Range(0, 30)]
         public int RefreshConcurrencySeconds { get; set; } = 5;
 
-        [Range(1, 365)]
-        public int RevokedSessionRetentionDays { get; set; } = 90;
-
         [Range(1, 60)]
         public int TransactionLockTimeoutSeconds { get; set; } = 10;
     }
