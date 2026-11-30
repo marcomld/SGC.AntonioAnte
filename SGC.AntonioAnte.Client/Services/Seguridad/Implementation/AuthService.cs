@@ -1,229 +1,781 @@
-﻿using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
+﻿using SGC.AntonioAnte.Client.Infrastructure.Http;
+using SGC.AntonioAnte.Client.Infrastructure.Security;
+using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using SGC.AntonioAnte.Shared.DTOs.Common;
 using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
+using System;
 using System.Net;
+using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 {
-    public class AuthService : IAuthService
+    public sealed class AuthService : IAuthService
     {
-        private readonly HttpClient _httpClient;
-        private readonly JsonSerializerOptions _jsonOptions;
+        private const string RutaBase =
+            "api/v1/seguridad/auth/";
 
-        public AuthService(HttpClient httpClient)
+        private readonly IHttpClientFactory _httpClientFactory;
+
+        private readonly AuthSessionState _sessionState;
+
+        private readonly AuthOperationCoordinator _coordinator;
+
+        private readonly JsonSerializerOptions _jsonOptions =
+            new(JsonSerializerDefaults.Web);
+
+        public AuthService(
+            IHttpClientFactory httpClientFactory,
+            AuthSessionState sessionState,
+            AuthOperationCoordinator coordinator)
         {
-            _httpClient = httpClient;
-            _jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            _httpClientFactory = httpClientFactory;
+            _sessionState = sessionState;
+            _coordinator = coordinator;
         }
 
-        public async Task<LoginResultadoDto> LoginAsync(LoginDto credenciales)
+        // =====================================================
+        // 1. LOGIN
+        // =====================================================
+
+        public async Task<LoginResultadoDto> LoginAsync(
+            LoginDto credenciales,
+            CancellationToken cancellationToken = default)
         {
-            var resultado = new LoginResultadoDto();
+            await _coordinator.Semaphore
+                .WaitAsync(cancellationToken);
 
             try
             {
-                // Apunta al nuevo AuthController
-                var respuestaServidor = await _httpClient.PostAsJsonAsync("api/v1/seguridad/auth/login", credenciales);
+                using var client =
+                    CrearClienteAutenticacion();
 
-                if (respuestaServidor.IsSuccessStatusCode)
+                var version = _sessionState.Version;
+
+                using var respuesta =
+                    await client.PostAsJsonAsync(
+                        RutaBase + "login",
+                        credenciales,
+                        cancellationToken);
+
+                if (!respuesta.IsSuccessStatusCode)
                 {
-                    var resultadoJson = await respuestaServidor.Content.ReadFromJsonAsync<RespuestaApi<TokenResponseDto>>(_jsonOptions);
-                    if (resultadoJson != null && resultadoJson.Data != null)
+                    var error =
+                        await AuthHttpResponseReader
+                            .LeerErrorAsync(
+                                respuesta,
+                                cancellationToken);
+
+                    return new LoginResultadoDto
                     {
-                        resultado.Exitoso = true;
-                        resultado.Tokens = resultadoJson.Data;
-                        resultado.Mensaje = resultadoJson.Mensaje;
-                    }
-                    return resultado;
+                        Exitoso = false,
+
+                        StatusCode = error.StatusCode,
+
+                        Codigo = error.Codigo,
+
+                        Mensaje = error.Mensaje,
+
+                        CuentaBloqueada =
+                            respuesta.StatusCode ==
+                                HttpStatusCode.Locked,
+
+                        SegundosRestantes =
+                            error.SegundosRestantes
+                    };
                 }
 
-                if (respuestaServidor.StatusCode == HttpStatusCode.Locked)
+                var resultado = await respuesta.Content
+                    .ReadFromJsonAsync<
+                        RespuestaApi<TokenResponseDto>>(
+                            _jsonOptions,
+                            cancellationToken);
+
+                if (resultado?.Data == null)
                 {
-                    var bloqueoJson = await respuestaServidor.Content.ReadFromJsonAsync<LoginResultadoDto>(_jsonOptions);
-                    if (bloqueoJson != null)
-                    {
-                        resultado.CuentaBloqueada = true;
-                        resultado.SegundosRestantes = bloqueoJson.SegundosRestantes;
-                        resultado.Mensaje = bloqueoJson.Mensaje;
-                    }
-                    return resultado;
+                    return LoginFallido(
+                        "El servidor devolvió una " +
+                        "respuesta de autenticación inválida.");
                 }
 
-                var contenidoError = await respuestaServidor.Content.ReadAsStringAsync();
-                resultado.Exitoso = false;
-                resultado.Mensaje = ExtraerMensajeErrorUniversal(contenidoError, respuestaServidor.StatusCode);
-            }
-            catch (Exception ex)
-            {
-                resultado.Exitoso = false;
-                resultado.CuentaBloqueada = false;
-                resultado.Mensaje = $"Error de infraestructura de red: {ex.Message}";
-            }
+                if (!_sessionState.IntentarEstablecerSesion(
+                        resultado.Data,
+                        version))
+                {
+                    return LoginFallido(
+                        "No se pudo establecer la sesión.");
+                }
 
-            return resultado;
+                return new LoginResultadoDto
+                {
+                    Exitoso = true,
+
+                    Tokens = resultado.Data,
+
+                    StatusCode = 200,
+
+                    Mensaje =
+                        resultado.Mensaje ??
+                        "Inicio de sesión exitoso."
+                };
+            }
+            catch (HttpRequestException)
+            {
+                return LoginFallido(
+                    "No se pudo establecer comunicación " +
+                    "con el servidor.");
+            }
+            catch (OperationCanceledException)
+                when (!cancellationToken.IsCancellationRequested)
+            {
+                return LoginFallido(
+                    "El servidor tardó demasiado en responder.");
+            }
+            catch (JsonException)
+            {
+                return LoginFallido(
+                    "La respuesta del servidor no es válida.");
+            }
+            finally
+            {
+                _coordinator.Semaphore.Release();
+            }
         }
 
-        public async Task LogoutAsync()
+        // =====================================================
+        // 2. RENOVAR SESIÓN
+        // =====================================================
+
+        public async Task<ResultadoRenovacionSesion>
+            RenovarSesionAsync(
+                string? accessTokenObservado = null,
+                CancellationToken cancellationToken = default)
         {
+            await _coordinator.Semaphore
+                .WaitAsync(cancellationToken);
+
             try
             {
-                await _httpClient.PostAsync("api/v1/seguridad/auth/logout", null);
+                if (_sessionState.Estado ==
+                        EstadoSesionCliente.Cerrando ||
+                    _sessionState.Estado ==
+                        EstadoSesionCliente.RevocacionPendiente ||
+                    _sessionState.Estado ==
+                        EstadoSesionCliente.NoAutenticada)
+                {
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.OperacionObsoleta,
+                        "La sesión local se encuentra cerrada.");
+                }
+
+                var sesionAnterior =
+                    _sessionState.Sesion;
+
+                // Si otra solicitud ya renovó el token
+                // mientras esperábamos el semáforo,
+                // no necesitamos renovarlo nuevamente.
+
+                if (!string.IsNullOrWhiteSpace(
+                        accessTokenObservado) &&
+                    sesionAnterior != null &&
+                    sesionAnterior.AccessToken !=
+                        accessTokenObservado &&
+                    _sessionState.TieneAccessTokenVigente)
+                {
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.Exitosa,
+                        "La sesión ya fue renovada.");
+                }
+
+                // Una sesión conocida cuya expiración absoluta
+                // se alcanzó no debe intentar prolongarse.
+
+                if (sesionAnterior != null &&
+                    !sesionAnterior.EsSesionVigente(
+                        DateTimeOffset.UtcNow))
+                {
+                    _sessionState.LimpiarSesion();
+
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.SesionInvalida,
+                        "La sesión ha expirado.");
+                }
+
+                var version = _sessionState.CambiarEstado(
+                    sesionAnterior == null
+                        ? EstadoSesionCliente.Restaurando
+                        : EstadoSesionCliente.Renovando);
+
+                try
+                {
+                    using var client =
+                        CrearClienteAutenticacion();
+
+                    // No enviamos Access Token ni Refresh Token
+                    // en el cuerpo de la petición.
+
+                    using var respuesta = await client.PostAsync(
+                        RutaBase + "refresh-token",
+                        null,
+                        cancellationToken);
+
+                    if (!_sessionState.EsVersionActual(version))
+                    {
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.OperacionObsoleta,
+                            "La sesión cambió durante la renovación.");
+                    }
+
+                    if (!respuesta.IsSuccessStatusCode)
+                    {
+                        var error =
+                            await AuthHttpResponseReader
+                                .LeerErrorAsync(
+                                    respuesta,
+                                    cancellationToken);
+
+                        if (!_sessionState.EsVersionActual(version))
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion
+                                    .OperacionObsoleta,
+                                "La sesión cambió durante la renovación.");
+                        }
+
+                        return ProcesarErrorRenovacion(error);
+                    }
+
+                    var resultado = await respuesta.Content
+                        .ReadFromJsonAsync<
+                            RespuestaApi<TokenResponseDto>>(
+                                _jsonOptions,
+                                cancellationToken);
+
+                    if (!_sessionState.EsVersionActual(version))
+                    {
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.OperacionObsoleta,
+                            "La sesión cambió durante la renovación.");
+                    }
+
+                    if (resultado?.Data == null)
+                    {
+                        _sessionState.LimpiarSesion(
+                            EstadoSesionCliente.ConexionNoDisponible);
+
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.RespuestaInvalida,
+                            "No se recibió una sesión válida.");
+                    }
+
+                    // No cambiar silenciosamente a otra sesión
+                    // o identidad durante una renovación.
+
+                    if (sesionAnterior != null &&
+                        resultado.Data.SesionId !=
+                            sesionAnterior.SesionId)
+                    {
+                        _sessionState.LimpiarSesion();
+
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.OperacionObsoleta,
+                            "La identidad de la sesión cambió.");
+                    }
+
+                    if (!_sessionState.IntentarEstablecerSesion(
+                            resultado.Data,
+                            version))
+                    {
+                        if (_sessionState.EsVersionActual(version))
+                        {
+                            _sessionState.LimpiarSesion(
+                                EstadoSesionCliente
+                                    .ConexionNoDisponible);
+                        }
+
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.RespuestaInvalida,
+                            "No se pudo establecer la sesión renovada.");
+                    }
+
+                    if (sesionAnterior != null &&
+                        _sessionState.Sesion?.UsuarioId !=
+                            sesionAnterior.UsuarioId)
+                    {
+                        _sessionState.LimpiarSesion();
+
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.OperacionObsoleta,
+                            "La identidad de la sesión cambió.");
+                    }
+
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.Exitosa,
+                        "Sesión renovada correctamente.",
+                        200);
+                }
+                catch (HttpRequestException)
+                {
+                    return GestionarErrorTemporal(version);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        if (_sessionState.EsVersionActual(version))
+                        {
+                            _sessionState.CambiarEstado(
+                                EstadoSesionCliente
+                                    .ConexionNoDisponible);
+                        }
+
+                        throw;
+                    }
+
+                    return GestionarErrorTemporal(version);
+                }
+                catch (JsonException)
+                {
+                    if (_sessionState.EsVersionActual(version))
+                    {
+                        _sessionState.LimpiarSesion(
+                            EstadoSesionCliente
+                                .ConexionNoDisponible);
+                    }
+
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.RespuestaInvalida,
+                        "El servidor devolvió una respuesta inválida.");
+                }
             }
-            catch
+            finally
             {
-                // Silencioso si falla la red en el logout
+                _coordinator.Semaphore.Release();
             }
         }
 
-        public async Task<OperacionResultadoDto> SolicitarRecuperacionAsync(ForgotPasswordDto correoDto)
+        // =====================================================
+        // 3. LOGOUT
+        // =====================================================
+
+        public async Task<ResultadoLogout> LogoutAsync(
+            CancellationToken cancellationToken = default)
         {
-            var resultado = new OperacionResultadoDto();
+            await _coordinator.Semaphore
+                .WaitAsync(cancellationToken);
+
             try
             {
-                var respuesta = await _httpClient.PostAsJsonAsync("api/v1/seguridad/auth/solicitar-recuperacion", correoDto);
+                // Cerrar inmediatamente el acceso local.
+                // No conservar el Access Token mientras
+                // esperamos la confirmación del servidor.
+
+                _sessionState.LimpiarSesion(
+                    EstadoSesionCliente.Cerrando);
+
+                using var client =
+                    CrearClienteAutenticacion();
+
+                using var respuesta =
+                    await client.PostAsync(
+                        RutaBase + "logout",
+                        null,
+                        cancellationToken);
 
                 if (respuesta.IsSuccessStatusCode)
                 {
-                    resultado.Exitoso = true;
-                    resultado.Mensaje =
-                        "Si el correo está registrado y habilitado, " +
-                        "recibirá un código de recuperación.";
-                    return resultado;
+                    var resultado = await respuesta.Content
+                        .ReadFromJsonAsync<RespuestaApi<bool>>(
+                            _jsonOptions,
+                            cancellationToken);
+
+                    if (resultado?.Data == true)
+                    {
+                        _sessionState.LimpiarSesion();
+
+                        return new ResultadoLogout
+                        {
+                            CierreLocalCompletado = true,
+
+                            RevocacionConfirmada = true,
+
+                            StatusCode = (int)respuesta.StatusCode,
+
+                            Mensaje =
+                                "Sesión cerrada correctamente."
+                        };
+                    }
+
+                    return LogoutPendiente(
+                        "No se pudo confirmar el cierre " +
+                        "de sesión en el servidor.");
                 }
 
-                var contenidoError = await respuesta.Content.ReadAsStringAsync();
-                resultado.Exitoso = false;
-                resultado.Mensaje = ExtraerMensajeErrorUniversal(contenidoError, respuesta.StatusCode);
+                var error =
+                    await AuthHttpResponseReader.LeerErrorAsync(
+                        respuesta,
+                        cancellationToken);
+
+                return LogoutPendiente(
+                    error.Mensaje,
+                    error.StatusCode,
+                    error.Codigo);
             }
-            catch (Exception ex)
+            catch (HttpRequestException)
             {
-                resultado.Exitoso = false;
-                resultado.Mensaje = $"Error de comunicación con la API: {ex.Message}";
+                return LogoutPendiente(
+                    "Se cerró el acceso local, pero no se pudo " +
+                    "confirmar la revocación en el servidor.");
             }
+            catch (OperationCanceledException)
+            {
+                // El estado local permanece cerrado
+                // aunque la petición haya sido cancelada.
 
-            return resultado;
+                return LogoutPendiente(
+                    "No se pudo confirmar el cierre de sesión.");
+            }
+            catch (JsonException)
+            {
+                return LogoutPendiente(
+                    "La confirmación del cierre de sesión " +
+                    "no fue válida.");
+            }
+            finally
+            {
+                _coordinator.Semaphore.Release();
+            }
         }
-        public async Task<ValidarOtpResultadoDto> ValidarOtpAsync(
-    ValidarOtpDto codigoDto)
-        {
-            var resultado = new ValidarOtpResultadoDto();
 
+        // =====================================================
+        // 4. SOLICITAR RECUPERACIÓN
+        // =====================================================
+
+        public async Task<OperacionResultadoDto>
+            SolicitarRecuperacionAsync(
+                ForgotPasswordDto correoDto,
+                CancellationToken cancellationToken = default)
+        {
+            return await EjecutarOperacionAsync(
+                "solicitar-recuperacion",
+                correoDto,
+                "Si el correo está registrado y habilitado, " +
+                "recibirá un código de recuperación.",
+                cancellationToken);
+        }
+
+        // =====================================================
+        // 5. VALIDAR OTP
+        // =====================================================
+
+        public async Task<ValidarOtpResultadoDto>
+            ValidarOtpAsync(
+                ValidarOtpDto codigoDto,
+                CancellationToken cancellationToken = default)
+        {
             try
             {
-                var respuesta = await _httpClient.PostAsJsonAsync(
-                    "api/v1/seguridad/auth/validar-otp",
-                    codigoDto);
+                using var client =
+                    CrearClienteAutenticacion();
+
+                using var respuesta =
+                    await client.PostAsJsonAsync(
+                        RutaBase + "validar-otp",
+                        codigoDto,
+                        cancellationToken);
+
+                if (!respuesta.IsSuccessStatusCode)
+                {
+                    var error =
+                        await AuthHttpResponseReader
+                            .LeerErrorAsync(
+                                respuesta,
+                                cancellationToken);
+
+                    return new ValidarOtpResultadoDto
+                    {
+                        Exitoso = false,
+
+                        Mensaje = error.Mensaje
+                    };
+                }
+
+                var resultado = await respuesta.Content
+                    .ReadFromJsonAsync<
+                        RespuestaApi<ValidarOtpResultadoDto>>(
+                            _jsonOptions,
+                            cancellationToken);
+
+                if (resultado?.Data != null &&
+                    resultado.Data.Exitoso &&
+                    !string.IsNullOrWhiteSpace(
+                        resultado.Data.ResetToken) &&
+                    resultado.Data.ExpiraEnSegundos > 0)
+                {
+                    return resultado.Data;
+                }
+
+                return new ValidarOtpResultadoDto
+                {
+                    Exitoso = false,
+
+                    Mensaje = "No se recibió una autorización " +
+                              "de recuperación válida."
+                };
+            }
+            catch (HttpRequestException)
+            {
+                return new ValidarOtpResultadoDto
+                {
+                    Mensaje = "No se pudo establecer comunicación " +
+                              "con el servidor."
+                };
+            }
+            catch (OperationCanceledException)
+                when (!cancellationToken.IsCancellationRequested)
+            {
+                return new ValidarOtpResultadoDto
+                {
+                    Mensaje = "El servidor tardó demasiado en responder."
+                };
+            }
+            catch (JsonException)
+            {
+                return new ValidarOtpResultadoDto
+                {
+                    Mensaje = "La respuesta del servidor no es válida."
+                };
+            }
+        }
+
+        // =====================================================
+        // 6. RESTABLECER CONTRASEÑA
+        // =====================================================
+
+        public Task<OperacionResultadoDto>
+            RestablecerPasswordAsync(
+                ResetPasswordDto restablecerDto,
+                CancellationToken cancellationToken = default)
+        {
+            return EjecutarOperacionAsync(
+                "restablecer-password",
+                restablecerDto,
+                "Contraseña restablecida exitosamente.",
+                cancellationToken);
+        }
+
+        // =====================================================
+        // 7. OPERACIONES COMUNES
+        // =====================================================
+
+        private async Task<OperacionResultadoDto>
+            EjecutarOperacionAsync<T>(
+                string endpoint,
+                T dto,
+                string mensajeExito,
+                CancellationToken cancellationToken)
+        {
+            try
+            {
+                using var client =
+                    CrearClienteAutenticacion();
+
+                using var respuesta =
+                    await client.PostAsJsonAsync(
+                        RutaBase + endpoint,
+                        dto,
+                        cancellationToken);
 
                 if (respuesta.IsSuccessStatusCode)
                 {
-                    var resultadoJson = await respuesta.Content
-                        .ReadFromJsonAsync<RespuestaApi<ValidarOtpResultadoDto>>(
-                                _jsonOptions);
-
-                    if (resultadoJson?.Data != null &&
-                        resultadoJson.Data.Exitoso &&
-                        !string.IsNullOrWhiteSpace(
-                            resultadoJson.Data.ResetToken) &&
-                        resultadoJson.Data.ExpiraEnSegundos > 0)
-                    {
-                        resultado.Exitoso = true;
-                        resultado.Mensaje = resultadoJson.Mensaje;
-
-                        resultado.ResetToken =
-                            resultadoJson.Data.ResetToken;
-
-                        resultado.ExpiraEnSegundos =
-                            resultadoJson.Data.ExpiraEnSegundos;
-
-                        return resultado;
-                    }
-
-                    resultado.Mensaje =
-                        "No se recibió una autorización de recuperación válida.";
-
-                    return resultado;
+                    return OperacionResultadoDto.Exito(
+                        mensajeExito);
                 }
 
-                var contenidoError =
-                    await respuesta.Content.ReadAsStringAsync();
+                var error =
+                    await AuthHttpResponseReader.LeerErrorAsync(
+                        respuesta,
+                        cancellationToken);
 
-                resultado.Mensaje = ExtraerMensajeErrorUniversal(
-                    contenidoError,
-                    respuesta.StatusCode);
+                return OperacionResultadoDto.Fallo(
+                    error.Mensaje);
             }
-            catch (Exception)
+            catch (HttpRequestException)
             {
-                resultado.Mensaje =
-                    "No se pudo establecer comunicación con el servidor.";
+                return OperacionResultadoDto.Fallo(
+                    "No se pudo establecer comunicación " +
+                    "con el servidor.");
             }
-
-            return resultado;
-        }
-        public async Task<OperacionResultadoDto> RestablecerPasswordAsync(ResetPasswordDto restablecerDto)
-        {
-            var resultado = new OperacionResultadoDto();
-            try
+            catch (OperationCanceledException)
+                when (!cancellationToken.IsCancellationRequested)
             {
-                var respuesta = await _httpClient.PostAsJsonAsync("api/v1/seguridad/auth/restablecer-password", restablecerDto);
-
-                if (respuesta.IsSuccessStatusCode)
-                {
-                    resultado.Exitoso = true;
-                    resultado.Mensaje = "Contraseña restablecida exitosamente.";
-                    return resultado;
-                }
-
-                var contenidoError = await respuesta.Content.ReadAsStringAsync();
-                resultado.Exitoso = false;
-                resultado.Mensaje = ExtraerMensajeErrorUniversal(contenidoError, respuesta.StatusCode);
+                return OperacionResultadoDto.Fallo(
+                    "El servidor tardó demasiado en responder.");
             }
-            catch (Exception ex)
+            catch (JsonException)
             {
-                resultado.Exitoso = false;
-                resultado.Mensaje = $"Error de red al aplicar la nueva clave: {ex.Message}";
+                return OperacionResultadoDto.Fallo(
+                    "La respuesta del servidor no es válida.");
             }
-
-            return resultado;
         }
 
-        private static string ExtraerMensajeErrorUniversal(string contenidoRaw, HttpStatusCode statusCode)
+        // =====================================================
+        // 8. CLASIFICACIÓN DE ERRORES DE RENOVACIÓN
+        // =====================================================
+
+        private ResultadoRenovacionSesion
+            ProcesarErrorRenovacion(
+                ErrorAutenticacionHttp error)
         {
-            if (string.IsNullOrWhiteSpace(contenidoRaw))
-                return $"El servidor rechazó la solicitud (Código HTTP: {(int)statusCode}).";
+            EstadoRenovacionSesion estado;
 
-            try
+            switch (error.StatusCode)
             {
-                using var doc = JsonDocument.Parse(contenidoRaw);
-                var root = doc.RootElement;
+                case 401:
 
-                if (TryGetProp(root, "mensaje", out var propMensaje) && !string.IsNullOrWhiteSpace(propMensaje.GetString()))
-                    return propMensaje.GetString()!;
+                    _sessionState.LimpiarSesion();
 
-                if (TryGetProp(root, "detail", out var propDetail) && !string.IsNullOrWhiteSpace(propDetail.GetString()))
-                    return propDetail.GetString()!;
+                    estado =
+                        EstadoRenovacionSesion.SesionInvalida;
+
+                    break;
+
+                case 403:
+
+                    _sessionState.CambiarEstado(
+                        EstadoSesionCliente.ConexionNoDisponible);
+
+                    estado =
+                        EstadoRenovacionSesion.AccesoDenegado;
+
+                    break;
+
+                case 409:
+
+                    _sessionState.CambiarEstado(
+                        EstadoSesionCliente.ConexionNoDisponible);
+
+                    estado =
+                        EstadoRenovacionSesion
+                            .ConflictoConcurrencia;
+
+                    break;
+
+                case 429:
+
+                    _sessionState.CambiarEstado(
+                        EstadoSesionCliente.ConexionNoDisponible);
+
+                    estado =
+                        EstadoRenovacionSesion.LimiteSolicitudes;
+
+                    break;
+
+                default:
+
+                    _sessionState.CambiarEstado(
+                        EstadoSesionCliente.ConexionNoDisponible);
+
+                    estado =
+                        EstadoRenovacionSesion.ErrorTemporal;
+
+                    break;
             }
-            catch { }
 
-            return contenidoRaw.Trim('"').Trim();
+            return new ResultadoRenovacionSesion
+            {
+                Estado = estado,
+
+                StatusCode = error.StatusCode,
+
+                Codigo = error.Codigo,
+
+                Mensaje = error.Mensaje,
+
+                ReintentarEnSegundos =
+                    error.ReintentarEnSegundos
+            };
         }
 
-        private static bool TryGetProp(JsonElement element, string propName, out JsonElement value)
+        private ResultadoRenovacionSesion
+            GestionarErrorTemporal(long version)
         {
-            if (element.ValueKind == JsonValueKind.Object)
+            if (!_sessionState.EsVersionActual(version))
             {
-                foreach (var prop in element.EnumerateObject())
-                {
-                    if (string.Equals(prop.Name, propName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        value = prop.Value;
-                        return true;
-                    }
-                }
+                return CrearResultadoRenovacion(
+                    EstadoRenovacionSesion.OperacionObsoleta,
+                    "La sesión cambió durante la operación.");
             }
-            value = default;
-            return false;
+
+            _sessionState.CambiarEstado(
+                EstadoSesionCliente.ConexionNoDisponible);
+
+            return CrearResultadoRenovacion(
+                EstadoRenovacionSesion.ErrorTemporal,
+                "No se pudo renovar la sesión debido " +
+                "a un problema de comunicación.");
+        }
+
+        // =====================================================
+        // 9. MÉTODOS AUXILIARES
+        // =====================================================
+
+        private HttpClient CrearClienteAutenticacion()
+        {
+            return _httpClientFactory.CreateClient(
+                "AuthClient");
+        }
+
+        private static LoginResultadoDto LoginFallido(
+            string mensaje)
+        {
+            return new LoginResultadoDto
+            {
+                Exitoso = false,
+
+                Mensaje = mensaje
+            };
+        }
+
+        private ResultadoLogout LogoutPendiente(
+            string mensaje,
+            int statusCode = 0,
+            string codigo = "")
+        {
+            _sessionState.LimpiarSesion(
+                EstadoSesionCliente.RevocacionPendiente);
+
+            return new ResultadoLogout
+            {
+                CierreLocalCompletado = true,
+
+                RevocacionConfirmada = false,
+
+                StatusCode = statusCode,
+
+                Codigo = codigo,
+
+                Mensaje = mensaje
+            };
+        }
+
+        private static ResultadoRenovacionSesion
+            CrearResultadoRenovacion(
+                EstadoRenovacionSesion estado,
+                string mensaje,
+                int statusCode = 0)
+        {
+            return new ResultadoRenovacionSesion
+            {
+                Estado = estado,
+
+                Mensaje = mensaje,
+
+                StatusCode = statusCode
+            };
         }
     }
 }

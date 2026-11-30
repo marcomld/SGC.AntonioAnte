@@ -13,52 +13,140 @@ using SGC.AntonioAnte.Client.Services.Contracts;
 using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using SGC.AntonioAnte.Client.Services.Seguridad.Implementation;
 
-var builder = WebAssemblyHostBuilder.CreateDefault(args);
+var builder =
+    WebAssemblyHostBuilder.CreateDefault(args);
+
 builder.RootComponents.Add<App>("#app");
+
 builder.RootComponents.Add<HeadOutlet>("head::after");
+
+// =====================================================
+// 1. CONFIGURACIÓN DE LA API
+// =====================================================
 
 var apiUrlBase = "https://localhost:7245";
 
-// 1. Registros Core de Seguridad y Utilidades
-builder.Services.AddScoped<ILocalStorageService, LocalStorageService>();
+// =====================================================
+// 2. INFRAESTRUCTURA DE SEGURIDAD
+// =====================================================
+
 builder.Services.AddAuthorizationCore();
+
 builder.Services.AddSingleton<AuthSessionState>();
-builder.Services.AddScoped<AuthenticationStateProvider, CustomAuthStateProvider>();
 
-// Registro del Servicio de Usuarios (NUEVO)
-builder.Services.AddScoped<IUsuarioService, UsuarioService>();
-builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddSingleton<AuthOperationCoordinator>();
+
+builder.Services.AddScoped<CustomAuthStateProvider>();
+
+builder.Services.AddScoped<AuthenticationStateProvider>(
+    provider => provider
+        .GetRequiredService<CustomAuthStateProvider>());
+
+// Almacenamiento de preferencias no sensibles.
+
+builder.Services.AddScoped<
+    ILocalStorageService,
+    LocalStorageService>();
+
+// Estado temporal para recuperación de contraseña.
+
 builder.Services.AddScoped<PasswordRecoveryState>();
-builder.Services.AddScoped<IDepartamentoService, DepartamentoService>();
-builder.Services.AddScoped<IRoleService, RoleService>();
-builder.Services.AddScoped<IAuditoriaService, AuditoriaService>();
 
-// Registro de servicios del Módulo 2: Catastro
-builder.Services.AddScoped<ICatalogoService, CatalogoService>();
-builder.Services.AddScoped<IPropietarioService, PropietarioService>();
-builder.Services.AddScoped<IPredioService, PredioService>();
+// =====================================================
+// 3. HANDLERS HTTP
+// =====================================================
 
-// Registro de servicios del Módulo 4: Avalúos
-builder.Services.AddScoped<IAvaluosService, AvaluosService>();
-builder.Services.AddScoped<IAvaluosParametrosService, AvaluosParametrosService>();
+builder.Services.AddTransient<AuthCookieHandler>();
 
-// 2. Registro del Interceptor
 builder.Services.AddTransient<IdentityHandler>();
 
-// 3. Configuración del HttpClient Principal (Con Interceptor)
-builder.Services.AddHttpClient("SGC.API", client =>
-{
-    client.BaseAddress = new Uri(apiUrlBase);
-})
-.AddHttpMessageHandler<IdentityHandler>();
+// =====================================================
+// 4. CLIENTE HTTP DE AUTENTICACIÓN
+// =====================================================
 
-// Hacemos que por defecto cualquier inyección de HttpClient use el que tiene el Interceptor
-builder.Services.AddScoped(sp => sp.GetRequiredService<IHttpClientFactory>().CreateClient("SGC.API"));
+builder.Services.AddHttpClient(
+    "AuthClient",
+    client =>
+    {
+        client.BaseAddress = new Uri(apiUrlBase);
 
-// 4. Configuración del HttpClient de Autenticación (Sin Interceptor para evitar bucles en RefreshToken)
-builder.Services.AddHttpClient("AuthClient", client =>
-{
-    client.BaseAddress = new Uri(apiUrlBase);
-});
+        client.Timeout = TimeSpan.FromSeconds(60);
+    })
+    .AddHttpMessageHandler<AuthCookieHandler>();
+
+// =====================================================
+// 5. CLIENTE HTTP PRINCIPAL
+// =====================================================
+
+builder.Services.AddHttpClient(
+    "SGC.API",
+    client =>
+    {
+        client.BaseAddress = new Uri(apiUrlBase);
+    })
+    .AddHttpMessageHandler<IdentityHandler>();
+
+// Cliente predeterminado para los servicios protegidos.
+
+builder.Services.AddScoped(provider =>
+    provider
+        .GetRequiredService<IHttpClientFactory>()
+        .CreateClient("SGC.API"));
+
+// =====================================================
+// 6. MÓDULO 1: SEGURIDAD
+// =====================================================
+
+builder.Services.AddScoped<
+    IAuthService,
+    AuthService>();
+
+builder.Services.AddScoped<
+    IUsuarioService,
+    UsuarioService>();
+
+builder.Services.AddScoped<
+    IDepartamentoService,
+    DepartamentoService>();
+
+builder.Services.AddScoped<
+    IRoleService,
+    RoleService>();
+
+builder.Services.AddScoped<
+    IAuditoriaService,
+    AuditoriaService>();
+
+// =====================================================
+// 7. MÓDULO 2: CATASTRO
+// =====================================================
+
+builder.Services.AddScoped<
+    ICatalogoService,
+    CatalogoService>();
+
+builder.Services.AddScoped<
+    IPropietarioService,
+    PropietarioService>();
+
+builder.Services.AddScoped<
+    IPredioService,
+    PredioService>();
+
+// =====================================================
+// 8. MÓDULO 4: AVALÚOS
+// =====================================================
+
+builder.Services.AddScoped<
+    IAvaluosService,
+    AvaluosService>();
+
+builder.Services.AddScoped<
+    IAvaluosParametrosService,
+    AvaluosParametrosService>();
+
+// =====================================================
+// 9. INICIAR APLICACIÓN
+// =====================================================
 
 await builder.Build().RunAsync();

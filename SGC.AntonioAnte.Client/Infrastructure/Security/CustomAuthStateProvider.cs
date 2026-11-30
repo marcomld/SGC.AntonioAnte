@@ -1,67 +1,133 @@
 ﻿using Microsoft.AspNetCore.Components.Authorization;
-using SGC.AntonioAnte.Client.Services.Contracts;
 using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
+using System;
 using System.Security.Claims;
+using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Client.Infrastructure.Security
 {
-    public class CustomAuthStateProvider : AuthenticationStateProvider
+    public sealed class CustomAuthStateProvider :
+        AuthenticationStateProvider,
+        IDisposable
     {
-        private readonly ILocalStorageService _localStorage;
-        private readonly AuthenticationState _estadoAnonimo;
+        private readonly AuthSessionState _sessionState;
 
-        public CustomAuthStateProvider(ILocalStorageService localStorage)
+        private readonly AuthenticationState _estadoAnonimo =
+            new(
+                new ClaimsPrincipal(
+                    new ClaimsIdentity()));
+
+        public CustomAuthStateProvider(
+            AuthSessionState sessionState)
         {
-            _localStorage = localStorage;
-            _estadoAnonimo = new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity()));
+            _sessionState = sessionState;
+
+            _sessionState.EstadoCambiado +=
+                ProcesarCambioEstado;
         }
 
-        public override async Task<AuthenticationState> GetAuthenticationStateAsync()
-        {
-            var tokenGuardado = await _localStorage.GetItemAsync("authToken") ?? await _localStorage.GetSessionItemAsync("authToken");
+        // =====================================================
+        // 1. ESTADO DE AUTENTICACIÓN
+        // =====================================================
 
-            if (string.IsNullOrWhiteSpace(tokenGuardado))
+        public override Task<AuthenticationState>
+            GetAuthenticationStateAsync()
+        {
+            return Task.FromResult(
+                ConstruirEstadoAutenticacion());
+        }
+
+        private AuthenticationState
+            ConstruirEstadoAutenticacion()
+        {
+            var token =
+                _sessionState.ObtenerAccessToken();
+
+            if (string.IsNullOrWhiteSpace(token))
             {
                 return _estadoAnonimo;
             }
 
-            var claimsObtenidos = JwtParser.ParseClaimsFromJwt(tokenGuardado);
-            var identidadUsuario = new ClaimsIdentity(claimsObtenidos, "jwt");
-            var usuarioPrincipal = new ClaimsPrincipal(identidadUsuario);
-
-            return new AuthenticationState(usuarioPrincipal);
-        }
-
-        public async Task NotificarLogin(TokenResponseDto tokensRecibidos, bool recordarme)
-        {
-            if (recordarme)
+            if (!JwtParser.TryParse(
+                    token,
+                    out var claims,
+                    out _))
             {
-                await _localStorage.SetItemAsync("authToken", tokensRecibidos.AccessToken);
-                await _localStorage.SetItemAsync("refreshToken", tokensRecibidos.RefreshToken);
-            }
-            else
-            {
-                await _localStorage.SetSessionItemAsync("authToken", tokensRecibidos.AccessToken);
-                await _localStorage.SetSessionItemAsync("refreshToken", tokensRecibidos.RefreshToken);
+                return _estadoAnonimo;
             }
 
-            var claimsNuevos = JwtParser.ParseClaimsFromJwt(tokensRecibidos.AccessToken);
-            var identidadAutenticada = new ClaimsIdentity(claimsNuevos, "jwt");
-            var usuarioPrincipal = new ClaimsPrincipal(identidadAutenticada);
+            var identidad = new ClaimsIdentity(
+                claims,
+                "jwt",
+                ClaimTypes.Name,
+                ClaimTypes.Role);
 
-            var estadoAutenticacion = Task.FromResult(new AuthenticationState(usuarioPrincipal));
-            NotifyAuthenticationStateChanged(estadoAutenticacion);
+            var principal =
+                new ClaimsPrincipal(identidad);
+
+            return new AuthenticationState(
+                principal);
         }
 
-        public async Task NotificarLogout()
-        {
-            await _localStorage.RemoveItemAsync("authToken");
-            await _localStorage.RemoveItemAsync("refreshToken");
-            await _localStorage.RemoveSessionItemAsync("authToken");
-            await _localStorage.RemoveSessionItemAsync("refreshToken");
+        // =====================================================
+        // 2. NOTIFICACIONES
+        // =====================================================
 
-            var estadoDesconectado = Task.FromResult(_estadoAnonimo);
-            NotifyAuthenticationStateChanged(estadoDesconectado);
+        private void ProcesarCambioEstado()
+        {
+            NotifyAuthenticationStateChanged(
+                GetAuthenticationStateAsync());
+        }
+
+        // =====================================================
+        // 3. COMPATIBILIDAD TEMPORAL
+        // =====================================================
+
+        // AuthService ya instaló la sesión en memoria.
+        // Conservamos este método mientras Login.razor
+        // mantiene el contrato anterior.
+
+        public Task NotificarLogin(
+            TokenResponseDto tokensRecibidos,
+            bool recordarme)
+        {
+            var actual = _sessionState.Sesion;
+
+            if (actual != null &&
+                actual.SesionId == tokensRecibidos.SesionId &&
+                actual.AccessToken ==
+                    tokensRecibidos.AccessToken)
+            {
+                ProcesarCambioEstado();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        // Compatibilidad temporal con los componentes
+        // que todavía llaman manualmente a NotificarLogout.
+
+        public Task NotificarLogout()
+        {
+            if (_sessionState.Estado !=
+                    EstadoSesionCliente.RevocacionPendiente &&
+                _sessionState.Estado !=
+                    EstadoSesionCliente.Cerrando)
+            {
+                _sessionState.LimpiarSesion();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        // =====================================================
+        // 4. LIBERAR SUSCRIPCIONES
+        // =====================================================
+
+        public void Dispose()
+        {
+            _sessionState.EstadoCambiado -=
+                ProcesarCambioEstado;
         }
     }
 }
