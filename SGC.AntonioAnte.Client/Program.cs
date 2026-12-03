@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using SGC.AntonioAnte.Client;
 using SGC.AntonioAnte.Client.Infrastructure.Http;
 using SGC.AntonioAnte.Client.Infrastructure.Security;
@@ -24,7 +25,10 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 // 1. CONFIGURACIÓN DE LA API
 // =====================================================
 
-var apiUrlBase = "https://localhost:7245";
+var apiSettings = new ApiEndpointSettings(
+    "https://localhost:7245");
+
+builder.Services.AddSingleton(apiSettings);
 
 // =====================================================
 // 2. INFRAESTRUCTURA DE SEGURIDAD
@@ -42,13 +46,13 @@ builder.Services.AddScoped<AuthenticationStateProvider>(
     provider => provider
         .GetRequiredService<CustomAuthStateProvider>());
 
-// Almacenamiento de preferencias no sensibles.
-
 builder.Services.AddScoped<
     ILocalStorageService,
     LocalStorageService>();
 
-// Estado temporal para recuperación de contraseña.
+builder.Services.AddScoped<LogoutPendingState>();
+
+builder.Services.AddScoped<AuthSessionInitializer>();
 
 builder.Services.AddScoped<PasswordRecoveryState>();
 
@@ -68,7 +72,7 @@ builder.Services.AddHttpClient(
     "AuthClient",
     client =>
     {
-        client.BaseAddress = new Uri(apiUrlBase);
+        client.BaseAddress = apiSettings.BaseAddress;
 
         client.Timeout = TimeSpan.FromSeconds(60);
     })
@@ -82,11 +86,9 @@ builder.Services.AddHttpClient(
     "SGC.API",
     client =>
     {
-        client.BaseAddress = new Uri(apiUrlBase);
+        client.BaseAddress = apiSettings.BaseAddress;
     })
     .AddHttpMessageHandler<IdentityHandler>();
-
-// Cliente predeterminado para los servicios protegidos.
 
 builder.Services.AddScoped(provider =>
     provider
@@ -146,7 +148,37 @@ builder.Services.AddScoped<
     AvaluosParametrosService>();
 
 // =====================================================
-// 9. INICIAR APLICACIÓN
+// 9. CONSTRUIR APLICACIÓN
 // =====================================================
 
-await builder.Build().RunAsync();
+var host = builder.Build();
+
+// =====================================================
+// 10. RESTAURAR SESIÓN ANTES DE RENDERIZAR
+// =====================================================
+
+var sessionInitializer = host.Services
+    .GetRequiredService<AuthSessionInitializer>();
+
+using (var initializationTimeout =
+    new CancellationTokenSource(
+        TimeSpan.FromSeconds(15)))
+{
+    try
+    {
+        await sessionInitializer.InicializarAsync(
+            initializationTimeout.Token);
+    }
+    catch (OperationCanceledException)
+        when (initializationTimeout.IsCancellationRequested)
+    {
+        // Permitir iniciar Blazor aunque la API
+        // no haya respondido durante la inicialización.
+    }
+}
+
+// =====================================================
+// 11. INICIAR APLICACIÓN
+// =====================================================
+
+await host.RunAsync();

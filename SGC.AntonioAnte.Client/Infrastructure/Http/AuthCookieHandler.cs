@@ -8,11 +8,33 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
 {
     public sealed class AuthCookieHandler : DelegatingHandler
     {
+        private readonly ApiEndpointSettings _settings;
+
+        public AuthCookieHandler(
+            ApiEndpointSettings settings)
+        {
+            _settings = settings;
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            var ruta = request.RequestUri?
+            if (!_settings.EsDestinoPermitido(
+                    request.RequestUri))
+            {
+                throw new InvalidOperationException(
+                    "El destino HTTP no pertenece a la API autorizada.");
+            }
+
+            // Impedir redirecciones automáticas de solicitudes
+            // que puedan contener credenciales.
+
+            request.SetBrowserRequestOption(
+                "redirect",
+                "error");
+
+            var ruta = request.RequestUri!
                 .AbsolutePath.TrimEnd('/');
 
             var requiereCookie =
@@ -34,12 +56,12 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
                         StringComparison.OrdinalIgnoreCase)
                 );
 
+            request.Headers.Remove("X-SGC-Auth");
+
             if (requiereCookie)
             {
                 request.SetBrowserRequestCredentials(
                     BrowserRequestCredentials.Include);
-
-                request.Headers.Remove("X-SGC-Auth");
 
                 request.Headers.TryAddWithoutValidation(
                     "X-SGC-Auth",
@@ -49,6 +71,8 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
             {
                 request.SetBrowserRequestCredentials(
                     BrowserRequestCredentials.Omit);
+
+                request.Headers.Authorization = null;
             }
 
             return base.SendAsync(

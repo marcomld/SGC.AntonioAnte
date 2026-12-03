@@ -55,7 +55,9 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Security
 
         public bool IntentarEstablecerSesion(
             TokenResponseDto tokens,
-            long? versionEsperada = null)
+            long? versionEsperada = null,
+            Guid? usuarioEsperado = null,
+            Guid? sesionEsperada = null)
         {
             // Rechazar respuestas pertenecientes
             // a una operación anterior.
@@ -107,6 +109,18 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Security
                     sesionClaim?.Value,
                     out var sesionIdJwt) ||
                 sesionIdJwt != tokens.SesionId)
+            {
+                return false;
+            }
+
+            if (usuarioEsperado.HasValue &&
+                usuarioEsperado.Value != usuarioId)
+            {
+                return false;
+            }
+
+            if (sesionEsperada.HasValue &&
+                sesionEsperada.Value != sesionIdJwt)
             {
                 return false;
             }

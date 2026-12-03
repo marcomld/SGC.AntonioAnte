@@ -3,6 +3,8 @@ using SGC.AntonioAnte.Client.Infrastructure.Security;
 using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using SGC.AntonioAnte.Shared.DTOs.Common;
 using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
+using Microsoft.JSInterop;
+using System.Net.Http.Headers;
 using System;
 using System.Net;
 using System.Net.Http;
@@ -27,14 +29,21 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         private readonly JsonSerializerOptions _jsonOptions =
             new(JsonSerializerDefaults.Web);
 
+        private readonly LogoutPendingState _logoutPending;
+
         public AuthService(
             IHttpClientFactory httpClientFactory,
             AuthSessionState sessionState,
-            AuthOperationCoordinator coordinator)
+            AuthOperationCoordinator coordinator,
+            LogoutPendingState logoutPending)
         {
             _httpClientFactory = httpClientFactory;
+
             _sessionState = sessionState;
+
             _coordinator = coordinator;
+
+            _logoutPending = logoutPending;
         }
 
         // =====================================================
@@ -50,10 +59,21 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
             try
             {
-                using var client =
-                    CrearClienteAutenticacion();
+                // Un login explícito representa una nueva
+                // operación de establecimiento de identidad.
+
+                _sessionState.LimpiarSesion(
+                    EstadoSesionCliente.NoAutenticada);
+
+                // Impedir restauraciones involuntarias si la
+                // solicitud se interrumpe antes de confirmarse.
+
+                await _logoutPending.MarcarAsync();
 
                 var version = _sessionState.Version;
+
+                using var client =
+                    CrearClienteAutenticacion();
 
                 using var respuesta =
                     await client.PostAsJsonAsync(
@@ -63,11 +83,10 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                 if (!respuesta.IsSuccessStatusCode)
                 {
-                    var error =
-                        await AuthHttpResponseReader
-                            .LeerErrorAsync(
-                                respuesta,
-                                cancellationToken);
+                    var error = await AuthHttpResponseReader
+                        .LeerErrorAsync(
+                            respuesta,
+                            cancellationToken);
 
                     return new LoginResultadoDto
                     {
@@ -97,8 +116,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                 if (resultado?.Data == null)
                 {
                     return LoginFallido(
-                        "El servidor devolvió una " +
-                        "respuesta de autenticación inválida.");
+                        "El servidor devolvió una respuesta inválida.");
                 }
 
                 if (!_sessionState.IntentarEstablecerSesion(
@@ -109,18 +127,33 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                         "No se pudo establecer la sesión.");
                 }
 
+                // El login explícito fue confirmado.
+                // Eliminar el bloqueo de restauración.
+
+                await _logoutPending.LimpiarAsync();
+
+                _coordinator.Restablecer();
+
                 return new LoginResultadoDto
                 {
                     Exitoso = true,
 
                     Tokens = resultado.Data,
 
-                    StatusCode = 200,
+                    StatusCode = (int)respuesta.StatusCode,
 
-                    Mensaje =
-                        resultado.Mensaje ??
+                    Mensaje = resultado.Mensaje ??
                         "Inicio de sesión exitoso."
                 };
+            }
+            catch (JSException)
+            {
+                _sessionState.LimpiarSesion(
+                    EstadoSesionCliente.RevocacionPendiente);
+
+                return LoginFallido(
+                    "No se pudo comprobar el almacenamiento " +
+                    "de seguridad del navegador.");
             }
             catch (HttpRequestException)
             {
@@ -150,10 +183,15 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         // =====================================================
 
         public async Task<ResultadoRenovacionSesion>
-            RenovarSesionAsync(
-                string? accessTokenObservado = null,
-                CancellationToken cancellationToken = default)
+             RenovarSesionAsync(
+                 string? accessTokenObservado = null,
+                 CancellationToken cancellationToken = default)
         {
+            // Capturar la sesión antes de esperar el semáforo.
+            // Así podremos detectar un cambio de identidad.
+
+            var sesionObservada = _sessionState.Sesion;
+
             await _coordinator.Semaphore
                 .WaitAsync(cancellationToken);
 
@@ -171,27 +209,48 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                         "La sesión local se encuentra cerrada.");
                 }
 
-                var sesionAnterior =
-                    _sessionState.Sesion;
-
-                // Si otra solicitud ya renovó el token
-                // mientras esperábamos el semáforo,
-                // no necesitamos renovarlo nuevamente.
-
-                if (!string.IsNullOrWhiteSpace(
-                        accessTokenObservado) &&
-                    sesionAnterior != null &&
-                    sesionAnterior.AccessToken !=
-                        accessTokenObservado &&
-                    _sessionState.TieneAccessTokenVigente)
+                try
                 {
+                    if (await _logoutPending.ExisteAsync())
+                    {
+                        _sessionState.LimpiarSesion(
+                            EstadoSesionCliente.RevocacionPendiente);
+
+                        return CrearResultadoRenovacion(
+                            EstadoRenovacionSesion.OperacionObsoleta,
+                            "Existe un cierre de sesión pendiente.");
+                    }
+                }
+                catch (JSException)
+                {
+                    _sessionState.LimpiarSesion(
+                        EstadoSesionCliente.ConexionNoDisponible);
+
                     return CrearResultadoRenovacion(
-                        EstadoRenovacionSesion.Exitosa,
-                        "La sesión ya fue renovada.");
+                        EstadoRenovacionSesion.ErrorTemporal,
+                        "No se pudo comprobar el estado de seguridad.");
                 }
 
-                // Una sesión conocida cuya expiración absoluta
-                // se alcanzó no debe intentar prolongarse.
+                var sesionAnterior = _sessionState.Sesion;
+
+                // No permitir que una solicitud pendiente
+                // renueve las credenciales de otro funcionario.
+
+                if (sesionObservada != null &&
+                    (
+                        sesionAnterior == null ||
+                        sesionAnterior.SesionId !=
+                            sesionObservada.SesionId ||
+                        sesionAnterior.UsuarioId !=
+                            sesionObservada.UsuarioId
+                    ))
+                {
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.OperacionObsoleta,
+                        "La sesión cambió durante la operación.");
+                }
+
+                // Comprobar expiración absoluta.
 
                 if (sesionAnterior != null &&
                     !sesionAnterior.EsSesionVigente(
@@ -204,6 +263,59 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                         "La sesión ha expirado.");
                 }
 
+                // Otra solicitud pudo haber renovado
+                // el Access Token mientras esperábamos.
+
+                if (sesionAnterior != null &&
+                    _sessionState.TieneAccessTokenVigente &&
+                    (
+                        (
+                            accessTokenObservado != null &&
+                            sesionAnterior.AccessToken !=
+                                accessTokenObservado
+                        )
+                        ||
+                        (
+                            sesionObservada == null &&
+                            accessTokenObservado == null
+                        )
+                    ))
+                {
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.Exitosa,
+                        "La sesión ya fue renovada.");
+                }
+
+                // No repetir una renovación cuyo resultado
+                // no pudo confirmarse.
+
+                if (_coordinator.RenovacionIncierta)
+                {
+                    return CrearResultadoRenovacion(
+                        EstadoRenovacionSesion.ErrorTemporal,
+                        "No se pudo confirmar la renovación anterior. " +
+                        "Inicie sesión nuevamente.");
+                }
+
+                var espera = _coordinator
+                    .ObtenerSegundosDeEspera();
+
+                if (espera.HasValue)
+                {
+                    return new ResultadoRenovacionSesion
+                    {
+                        Estado =
+                            EstadoRenovacionSesion.LimiteSolicitudes,
+
+                        StatusCode = 429,
+
+                        Mensaje =
+                            "La renovación está temporalmente suspendida.",
+
+                        ReintentarEnSegundos = espera
+                    };
+                }
+
                 var version = _sessionState.CambiarEstado(
                     sesionAnterior == null
                         ? EstadoSesionCliente.Restaurando
@@ -214,13 +326,14 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     using var client =
                         CrearClienteAutenticacion();
 
-                    // No enviamos Access Token ni Refresh Token
-                    // en el cuerpo de la petición.
+                    // El navegador administra la cookie.
+                    // No enviamos ningún token en el cuerpo.
 
-                    using var respuesta = await client.PostAsync(
-                        RutaBase + "refresh-token",
-                        null,
-                        cancellationToken);
+                    using var respuesta =
+                        await client.PostAsync(
+                            RutaBase + "refresh-token",
+                            null,
+                            cancellationToken);
 
                     if (!_sessionState.EsVersionActual(version))
                     {
@@ -240,8 +353,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                         if (!_sessionState.EsVersionActual(version))
                         {
                             return CrearResultadoRenovacion(
-                                EstadoRenovacionSesion
-                                    .OperacionObsoleta,
+                                EstadoRenovacionSesion.OperacionObsoleta,
                                 "La sesión cambió durante la renovación.");
                         }
 
@@ -263,7 +375,9 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                     if (resultado?.Data == null)
                     {
-                        _sessionState.LimpiarSesion(
+                        _coordinator.MarcarRenovacionIncierta();
+
+                        _sessionState.CambiarEstado(
                             EstadoSesionCliente.ConexionNoDisponible);
 
                         return CrearResultadoRenovacion(
@@ -271,46 +385,30 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                             "No se recibió una sesión válida.");
                     }
 
-                    // No cambiar silenciosamente a otra sesión
-                    // o identidad durante una renovación.
-
-                    if (sesionAnterior != null &&
-                        resultado.Data.SesionId !=
-                            sesionAnterior.SesionId)
-                    {
-                        _sessionState.LimpiarSesion();
-
-                        return CrearResultadoRenovacion(
-                            EstadoRenovacionSesion.OperacionObsoleta,
-                            "La identidad de la sesión cambió.");
-                    }
+                    // Comprobar identidad antes de instalar
+                    // la sesión y notificar a Blazor.
 
                     if (!_sessionState.IntentarEstablecerSesion(
                             resultado.Data,
-                            version))
+                            version,
+                            sesionAnterior?.UsuarioId,
+                            sesionAnterior?.SesionId))
                     {
                         if (_sessionState.EsVersionActual(version))
                         {
+                            _coordinator.MarcarRenovacionIncierta();
+
                             _sessionState.LimpiarSesion(
-                                EstadoSesionCliente
-                                    .ConexionNoDisponible);
+                                EstadoSesionCliente.ConexionNoDisponible);
                         }
 
                         return CrearResultadoRenovacion(
                             EstadoRenovacionSesion.RespuestaInvalida,
-                            "No se pudo establecer la sesión renovada.");
+                            "La sesión renovada no coincide " +
+                            "con la identidad esperada.");
                     }
 
-                    if (sesionAnterior != null &&
-                        _sessionState.Sesion?.UsuarioId !=
-                            sesionAnterior.UsuarioId)
-                    {
-                        _sessionState.LimpiarSesion();
-
-                        return CrearResultadoRenovacion(
-                            EstadoRenovacionSesion.OperacionObsoleta,
-                            "La identidad de la sesión cambió.");
-                    }
+                    _coordinator.Restablecer();
 
                     return CrearResultadoRenovacion(
                         EstadoRenovacionSesion.Exitosa,
@@ -323,27 +421,22 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                 }
                 catch (OperationCanceledException)
                 {
+                    var resultado =
+                        GestionarErrorTemporal(version);
+
                     if (cancellationToken.IsCancellationRequested)
-                    {
-                        if (_sessionState.EsVersionActual(version))
-                        {
-                            _sessionState.CambiarEstado(
-                                EstadoSesionCliente
-                                    .ConexionNoDisponible);
-                        }
-
                         throw;
-                    }
 
-                    return GestionarErrorTemporal(version);
+                    return resultado;
                 }
                 catch (JsonException)
                 {
                     if (_sessionState.EsVersionActual(version))
                     {
-                        _sessionState.LimpiarSesion(
-                            EstadoSesionCliente
-                                .ConexionNoDisponible);
+                        _coordinator.MarcarRenovacionIncierta();
+
+                        _sessionState.CambiarEstado(
+                            EstadoSesionCliente.ConexionNoDisponible);
                     }
 
                     return CrearResultadoRenovacion(
@@ -369,21 +462,47 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
             try
             {
-                // Cerrar inmediatamente el acceso local.
-                // No conservar el Access Token mientras
-                // esperamos la confirmación del servidor.
+                // Capturar JWT para la solicitud de logout
+                // antes de eliminarlo del estado local.
+
+                var accessToken =
+                    _sessionState.ObtenerAccessToken();
 
                 _sessionState.LimpiarSesion(
                     EstadoSesionCliente.Cerrando);
 
+                var indicadorPersistido = false;
+
+                try
+                {
+                    await _logoutPending.MarcarAsync();
+
+                    indicadorPersistido = true;
+                }
+                catch (JSException)
+                {
+                    // Intentar igualmente revocar la sesión
+                    // en el servidor.
+                }
+
                 using var client =
                     CrearClienteAutenticacion();
 
-                using var respuesta =
-                    await client.PostAsync(
-                        RutaBase + "logout",
-                        null,
-                        cancellationToken);
+                using var peticion = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    RutaBase + "logout");
+
+                if (!string.IsNullOrWhiteSpace(accessToken))
+                {
+                    peticion.Headers.Authorization =
+                        new AuthenticationHeaderValue(
+                            "Bearer",
+                            accessToken);
+                }
+
+                using var respuesta = await client.SendAsync(
+                    peticion,
+                    cancellationToken);
 
                 if (respuesta.IsSuccessStatusCode)
                 {
@@ -395,6 +514,19 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     if (resultado?.Data == true)
                     {
                         _sessionState.LimpiarSesion();
+
+                        _coordinator.Restablecer();
+
+                        try
+                        {
+                            await _logoutPending.LimpiarAsync();
+                        }
+                        catch (JSException)
+                        {
+                            // El servidor confirmó el cierre.
+                            // El indicador residual solo impedirá
+                            // una restauración automática.
+                        }
 
                         return new ResultadoLogout
                         {
@@ -410,17 +542,19 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     }
 
                     return LogoutPendiente(
-                        "No se pudo confirmar el cierre " +
-                        "de sesión en el servidor.");
+                        "No se pudo confirmar el cierre de sesión.");
                 }
 
-                var error =
-                    await AuthHttpResponseReader.LeerErrorAsync(
+                var error = await AuthHttpResponseReader
+                    .LeerErrorAsync(
                         respuesta,
                         cancellationToken);
 
                 return LogoutPendiente(
-                    error.Mensaje,
+                    indicadorPersistido
+                        ? error.Mensaje
+                        : "No se confirmó el cierre remoto ni " +
+                          "se pudo guardar el indicador de seguridad.",
                     error.StatusCode,
                     error.Codigo);
             }
@@ -432,17 +566,13 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             }
             catch (OperationCanceledException)
             {
-                // El estado local permanece cerrado
-                // aunque la petición haya sido cancelada.
-
                 return LogoutPendiente(
                     "No se pudo confirmar el cierre de sesión.");
             }
             catch (JsonException)
             {
                 return LogoutPendiente(
-                    "La confirmación del cierre de sesión " +
-                    "no fue válida.");
+                    "La confirmación del cierre de sesión no fue válida.");
             }
             finally
             {
@@ -638,6 +768,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                     _sessionState.LimpiarSesion();
 
+                    _coordinator.Restablecer();
+
                     estado =
                         EstadoRenovacionSesion.SesionInvalida;
 
@@ -647,6 +779,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                     _sessionState.CambiarEstado(
                         EstadoSesionCliente.ConexionNoDisponible);
+
+                    _coordinator.MarcarRenovacionIncierta();
 
                     estado =
                         EstadoRenovacionSesion.AccesoDenegado;
@@ -658,9 +792,13 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     _sessionState.CambiarEstado(
                         EstadoSesionCliente.ConexionNoDisponible);
 
+                    // No repetir automáticamente una rotación
+                    // cuya situación puede ser desconocida.
+
+                    _coordinator.MarcarRenovacionIncierta();
+
                     estado =
-                        EstadoRenovacionSesion
-                            .ConflictoConcurrencia;
+                        EstadoRenovacionSesion.ConflictoConcurrencia;
 
                     break;
 
@@ -668,6 +806,12 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                     _sessionState.CambiarEstado(
                         EstadoSesionCliente.ConexionNoDisponible);
+
+                    _coordinator.SuspenderRenovacion(
+                        TimeSpan.FromSeconds(
+                            Math.Max(
+                                1,
+                                error.ReintentarEnSegundos ?? 60)));
 
                     estado =
                         EstadoRenovacionSesion.LimiteSolicitudes;
@@ -678,6 +822,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
                     _sessionState.CambiarEstado(
                         EstadoSesionCliente.ConexionNoDisponible);
+
+                    _coordinator.MarcarRenovacionIncierta();
 
                     estado =
                         EstadoRenovacionSesion.ErrorTemporal;
@@ -696,7 +842,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                 Mensaje = error.Mensaje,
 
                 ReintentarEnSegundos =
-                    error.ReintentarEnSegundos
+                    _coordinator.ObtenerSegundosDeEspera()
             };
         }
 
@@ -710,13 +856,14 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     "La sesión cambió durante la operación.");
             }
 
+            _coordinator.MarcarRenovacionIncierta();
+
             _sessionState.CambiarEstado(
                 EstadoSesionCliente.ConexionNoDisponible);
 
             return CrearResultadoRenovacion(
                 EstadoRenovacionSesion.ErrorTemporal,
-                "No se pudo renovar la sesión debido " +
-                "a un problema de comunicación.");
+                "No se pudo confirmar la renovación de la sesión.");
         }
 
         // =====================================================
