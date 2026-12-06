@@ -31,11 +31,14 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
         private readonly LogoutPendingState _logoutPending;
 
+        private readonly BrowserAuthCoordinator _browserCoordinator;
+
         public AuthService(
             IHttpClientFactory httpClientFactory,
             AuthSessionState sessionState,
             AuthOperationCoordinator coordinator,
-            LogoutPendingState logoutPending)
+            LogoutPendingState logoutPending,
+            BrowserAuthCoordinator browserCoordinator)
         {
             _httpClientFactory = httpClientFactory;
 
@@ -44,15 +47,18 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             _coordinator = coordinator;
 
             _logoutPending = logoutPending;
+
+            _browserCoordinator = browserCoordinator;
         }
 
         // =====================================================
         // 1. LOGIN
         // =====================================================
 
-        public async Task<LoginResultadoDto> LoginAsync(
-            LoginDto credenciales,
-            CancellationToken cancellationToken = default)
+        private async Task<LoginResultadoDto>
+           LoginInternamenteAsync(
+                LoginDto credenciales,
+                CancellationToken cancellationToken)
         {
             await _coordinator.Semaphore
                 .WaitAsync(cancellationToken);
@@ -178,14 +184,54 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             }
         }
 
+        public async Task<LoginResultadoDto> LoginAsync(
+            LoginDto credenciales,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return await _browserCoordinator.EjecutarAsync(
+                    async () =>
+                    {
+                        cancellationToken
+                            .ThrowIfCancellationRequested();
+
+                        await _browserCoordinator
+                            .IniciarCambioIdentidadAsync();
+
+                        var resultado =
+                            await LoginInternamenteAsync(
+                                credenciales,
+                                cancellationToken);
+
+                        if (resultado.Exitoso)
+                        {
+                            await _browserCoordinator
+                                .FinalizarCambioIdentidadAsync();
+                        }
+
+                        return resultado;
+                    });
+            }
+            catch (JSException)
+            {
+                _sessionState.LimpiarSesion(
+                    EstadoSesionCliente.ConexionNoDisponible);
+
+                return LoginFallido(
+                    "No se pudo establecer la coordinación " +
+                    "segura del navegador.");
+            }
+        }
+
         // =====================================================
         // 2. RENOVAR SESIÓN
         // =====================================================
 
-        public async Task<ResultadoRenovacionSesion>
-             RenovarSesionAsync(
-                 string? accessTokenObservado = null,
-                 CancellationToken cancellationToken = default)
+        private async Task<ResultadoRenovacionSesion>
+            RenovarInternamenteAsync(
+                string? accessTokenObservado,
+                CancellationToken cancellationToken)
         {
             // Capturar la sesión antes de esperar el semáforo.
             // Así podremos detectar un cambio de identidad.
@@ -450,12 +496,216 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             }
         }
 
+        public async Task<ResultadoRenovacionSesion>
+            RenovarSesionAsync(
+                string? accessTokenObservado = null,
+                CancellationToken cancellationToken = default)
+        {
+            var sesionObservada =
+                _sessionState.Sesion;
+
+            try
+            {
+                return await _browserCoordinator.EjecutarAsync(
+                    async () =>
+                    {
+                        cancellationToken
+                            .ThrowIfCancellationRequested();
+
+                        // =====================================
+                        // 1. COMPROBAR CAMBIO DE IDENTIDAD
+                        // =====================================
+
+                        if (!await _browserCoordinator
+                            .ComprobarGeneracionAsync())
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion
+                                    .OperacionObsoleta,
+                                "La identidad cambió en otra pestaña.");
+                        }
+
+                        var actual = _sessionState.Sesion;
+
+                        if (sesionObservada != null &&
+                            (
+                                actual == null ||
+                                actual.SesionId !=
+                                    sesionObservada.SesionId ||
+                                actual.UsuarioId !=
+                                    sesionObservada.UsuarioId
+                            ))
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion
+                                    .OperacionObsoleta,
+                                "La sesión cambió mientras " +
+                                "se esperaba la renovación.");
+                        }
+
+                        if (_sessionState.Estado ==
+                                EstadoSesionCliente.NoAutenticada ||
+                            _sessionState.Estado ==
+                                EstadoSesionCliente.Cerrando ||
+                            _sessionState.Estado ==
+                                EstadoSesionCliente.RevocacionPendiente)
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion
+                                    .OperacionObsoleta,
+                                "La sesión se encuentra cerrada.");
+                        }
+
+                        // =====================================
+                        // 2. EVITAR RENOVACIONES REPETIDAS
+                        // =====================================
+
+                        if (actual != null &&
+                            accessTokenObservado != null &&
+                            actual.AccessToken !=
+                                accessTokenObservado &&
+                            _sessionState.TieneAccessTokenVigente)
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion.Exitosa,
+                                "La sesión ya fue renovada.");
+                        }
+
+                        // =====================================
+                        // 3. COMPROBAR ESTADO PERSISTIDO
+                        // =====================================
+
+                        var estado = await _browserCoordinator
+                            .ObtenerEstadoAsync();
+
+                        if (estado.Pending)
+                        {
+                            _coordinator
+                                .MarcarRenovacionIncierta();
+
+                            _sessionState.CambiarEstado(
+                                EstadoSesionCliente
+                                    .ConexionNoDisponible);
+
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion.ErrorTemporal,
+                                "Existe una operación de autenticación " +
+                                "sin confirmar. Inicie sesión nuevamente.");
+                        }
+
+                        var ahora = DateTimeOffset.UtcNow
+                            .ToUnixTimeMilliseconds();
+
+                        if (estado.RetryAfter > ahora)
+                        {
+                            var segundos = Math.Ceiling(
+                                (estado.RetryAfter - ahora) /
+                                1000.0);
+
+                            return new ResultadoRenovacionSesion
+                            {
+                                Estado =
+                                    EstadoRenovacionSesion
+                                        .LimiteSolicitudes,
+
+                                StatusCode = 429,
+
+                                Mensaje =
+                                    "La renovación está " +
+                                    "temporalmente suspendida.",
+
+                                ReintentarEnSegundos =
+                                    (int)Math.Min(
+                                        segundos,
+                                        int.MaxValue)
+                            };
+                        }
+
+                        // =====================================
+                        // 4. MARCAR ROTACIÓN PENDIENTE
+                        // =====================================
+
+                        if (!await _browserCoordinator
+                            .IniciarRenovacionAsync())
+                        {
+                            return CrearResultadoRenovacion(
+                                EstadoRenovacionSesion
+                                    .ConflictoConcurrencia,
+                                "No se pudo iniciar la renovación.",
+                                409);
+                        }
+
+                        // =====================================
+                        // 5. EJECUTAR RENOVACIÓN EXISTENTE
+                        // =====================================
+
+                        var resultado =
+                            await RenovarInternamenteAsync(
+                                accessTokenObservado,
+                                cancellationToken);
+
+                        // =====================================
+                        // 6. CONFIRMAR RESULTADO
+                        // =====================================
+
+                        switch (resultado.Estado)
+                        {
+                            case EstadoRenovacionSesion.Exitosa:
+
+                            case EstadoRenovacionSesion.SesionInvalida:
+
+                            case EstadoRenovacionSesion.OperacionObsoleta:
+
+                                await _browserCoordinator
+                                    .FinalizarRenovacionAsync();
+
+                                break;
+
+                            case EstadoRenovacionSesion.LimiteSolicitudes:
+
+                                await _browserCoordinator
+                                    .FinalizarRenovacionAsync(
+                                        resultado.ReintentarEnSegundos
+                                            ?? 60);
+
+                                break;
+
+                            default:
+
+                                // Mantener pendiente persistido.
+                                //
+                                // No conocemos con certeza si
+                                // el servidor consumió la cookie.
+
+                                _coordinator
+                                    .MarcarRenovacionIncierta();
+
+                                break;
+                        }
+
+                        return resultado;
+                    });
+            }
+            catch (JSException)
+            {
+                _coordinator.MarcarRenovacionIncierta();
+
+                _sessionState.CambiarEstado(
+                    EstadoSesionCliente.ConexionNoDisponible);
+
+                return CrearResultadoRenovacion(
+                    EstadoRenovacionSesion.ErrorTemporal,
+                    "No se pudo coordinar la renovación segura.");
+            }
+        }
+
         // =====================================================
         // 3. LOGOUT
         // =====================================================
 
-        public async Task<ResultadoLogout> LogoutAsync(
-            CancellationToken cancellationToken = default)
+        private async Task<ResultadoLogout>
+            LogoutInternamenteAsync(
+                CancellationToken cancellationToken)
         {
             await _coordinator.Semaphore
                 .WaitAsync(cancellationToken);
@@ -577,6 +827,59 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             finally
             {
                 _coordinator.Semaphore.Release();
+            }
+        }
+
+        public async Task<ResultadoLogout> LogoutAsync(
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return await _browserCoordinator.EjecutarAsync(
+                    async () =>
+                    {
+                        cancellationToken
+                            .ThrowIfCancellationRequested();
+
+                        if (!await _browserCoordinator
+                            .ComprobarGeneracionAsync())
+                        {
+                            // Una pestaña antigua no debe cerrar
+                            // la sesión de una identidad nueva.
+
+                            return new ResultadoLogout
+                            {
+                                CierreLocalCompletado = true,
+
+                                RevocacionConfirmada = false,
+
+                                Mensaje =
+                                    "La identidad cambió en otra pestaña. " +
+                                    "El acceso local fue cerrado."
+                            };
+                        }
+
+                        await _browserCoordinator
+                            .IniciarCambioIdentidadAsync();
+
+                        var resultado =
+                            await LogoutInternamenteAsync(
+                                cancellationToken);
+
+                        if (resultado.RevocacionConfirmada)
+                        {
+                            await _browserCoordinator
+                                .FinalizarCambioIdentidadAsync();
+                        }
+
+                        return resultado;
+                    });
+            }
+            catch (JSException)
+            {
+                return LogoutPendiente(
+                    "Se cerró el acceso local, pero no se pudo " +
+                    "coordinar el cierre de sesión.");
             }
         }
 

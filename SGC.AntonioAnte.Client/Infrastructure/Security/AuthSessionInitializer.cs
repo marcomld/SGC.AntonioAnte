@@ -14,18 +14,23 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Security
 
         private readonly LogoutPendingState _logoutPending;
 
+        private readonly BrowserAuthCoordinator _browserCoordinator;
+
         private Task? _inicializacion;
 
         public AuthSessionInitializer(
             AuthSessionState sessionState,
             IAuthService authService,
-            LogoutPendingState logoutPending)
+            LogoutPendingState logoutPending,
+            BrowserAuthCoordinator browserCoordinator)
         {
             _sessionState = sessionState;
 
             _authService = authService;
 
             _logoutPending = logoutPending;
+
+            _browserCoordinator = browserCoordinator;
         }
 
         public Task InicializarAsync(
@@ -50,6 +55,7 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Security
 
             try
             {
+                await _browserCoordinator.InicializarAsync();
                 // =====================================
                 // 1. VERIFICAR CIERRE PENDIENTE
                 // =====================================

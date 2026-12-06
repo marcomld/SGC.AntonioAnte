@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Components.WebAssembly.Http;
+using Microsoft.JSInterop;
 using SGC.AntonioAnte.Client.Infrastructure.Security;
 using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using System;
@@ -22,16 +23,21 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
 
         private readonly ApiEndpointSettings _settings;
 
+        private readonly BrowserAuthCoordinator _browserCoordinator;
+
         public IdentityHandler(
             AuthSessionState sessionState,
             IAuthService authService,
-            ApiEndpointSettings settings)
+            ApiEndpointSettings settings,
+            BrowserAuthCoordinator browserCoordinator)
         {
             _sessionState = sessionState;
 
             _authService = authService;
 
             _settings = settings;
+
+            _browserCoordinator = browserCoordinator;
         }
 
         protected override async Task<HttpResponseMessage>
@@ -64,6 +70,15 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
             // 2. CAPTURAR SESIÓN ORIGINAL
             // =============================================
 
+            if (!await ComprobarIdentidadCompartidaAsync())
+            {
+                return CrearRespuestaLocal(
+                    request,
+                    HttpStatusCode.Unauthorized,
+                    "CLIENTE_IDENTIDAD_CAMBIADA",
+                    "La identidad cambió o no pudo comprobarse.");
+            }
+
             var sesionOriginal =
                 _sessionState.Sesion;
 
@@ -91,7 +106,8 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
                 // No ejecutar una solicitud que pertenecía
                 // a otro funcionario o sesión.
 
-                if (!EsMismaSesion(sesionOriginal))
+                if (!await ComprobarIdentidadCompartidaAsync() ||
+                    !EsMismaSesion(sesionOriginal))
                 {
                     return CrearRespuestaLocal(
                         request,
@@ -113,13 +129,14 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
             // 4. OBTENER ACCESS TOKEN UTILIZABLE
             // =============================================
 
-            if (!EsMismaSesion(sesionOriginal))
+            if (!await ComprobarIdentidadCompartidaAsync() ||
+                !EsMismaSesion(sesionOriginal))
             {
                 return CrearRespuestaLocal(
                     request,
                     HttpStatusCode.Unauthorized,
                     "CLIENTE_SESION_CAMBIADA",
-                    "La identidad de la sesión cambió.");
+                    "La sesión dejó de estar disponible.");
             }
 
             var token =
@@ -150,10 +167,8 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
             // No entregar datos de una identidad anterior
             // si la sesión cambió durante la solicitud.
 
-            if (!EsMismaSesion(sesionOriginal))
+            if (!await ComprobarRespuestaAsync(respuesta, sesionOriginal))
             {
-                respuesta.Dispose();
-
                 return CrearRespuestaLocal(
                     request,
                     HttpStatusCode.Unauthorized,
@@ -179,6 +194,18 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
                     .RenovarSesionAsync(
                         token,
                         cancellationToken);
+
+                if (!await ComprobarIdentidadCompartidaAsync() ||
+                    !EsMismaSesion(sesionOriginal))
+                {
+                    respuesta.Dispose();
+
+                    return CrearRespuestaLocal(
+                        request,
+                        HttpStatusCode.Unauthorized,
+                        "CLIENTE_SESION_CAMBIADA",
+                        "La sesión cambió durante la renovación.");
+                }
             }
             catch
             {
@@ -187,8 +214,7 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
                 throw;
             }
 
-            if (!resultado.Exitoso ||
-                !EsMismaSesion(sesionOriginal))
+            if (!resultado.Exitoso)
             {
                 return respuesta;
             }
@@ -200,6 +226,16 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
             if (!PuedeReintentarse(request))
             {
                 return respuesta;
+            }
+
+            // Verificar la generación antes de preparar el reintento.
+            if (!await ComprobarRespuestaAsync(respuesta, sesionOriginal))
+            {
+                return CrearRespuestaLocal(
+                    request,
+                    HttpStatusCode.Unauthorized,
+                    "CLIENTE_SESION_CAMBIADA",
+                    "La sesión cambió antes del reintento.");
             }
 
             var nuevoToken =
@@ -240,10 +276,8 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
                     reintento,
                     cancellationToken);
 
-            if (!EsMismaSesion(sesionOriginal))
+            if (!await ComprobarRespuestaAsync(respuestaReintento, sesionOriginal))
             {
-                respuestaReintento.Dispose();
-
                 return CrearRespuestaLocal(
                     request,
                     HttpStatusCode.Unauthorized,
@@ -257,6 +291,48 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
         // =============================================
         // 9. COMPROBAR IDENTIDAD
         // =============================================
+
+        private async Task<bool>
+            ComprobarIdentidadCompartidaAsync()
+        {
+            try
+            {
+                await _browserCoordinator
+                    .InicializarAsync();
+
+                return await _browserCoordinator
+                    .ComprobarGeneracionAsync();
+            }
+            catch (JSException)
+            {
+                _sessionState.LimpiarSesion(
+                    EstadoSesionCliente.ConexionNoDisponible);
+
+                return false;
+            }
+        }
+
+        private async Task<bool> ComprobarRespuestaAsync(
+            HttpResponseMessage respuesta,
+            AuthSessionSnapshot sesionOriginal)
+        {
+            var valida = false;
+
+            try
+            {
+                valida = await ComprobarIdentidadCompartidaAsync() &&
+                         EsMismaSesion(sesionOriginal);
+
+                return valida;
+            }
+            finally
+            {
+                if (!valida)
+                {
+                    respuesta.Dispose();
+                }
+            }
+        }
 
         private bool EsMismaSesion(
             AuthSessionSnapshot sesionOriginal)
