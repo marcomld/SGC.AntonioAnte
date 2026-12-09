@@ -14,8 +14,9 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Http
 {
     public sealed class IdentityHandler : DelegatingHandler
     {
-        private static readonly TimeSpan MargenRenovacion =
-            TimeSpan.FromSeconds(60);
+        private TimeSpan MargenRenovacion =>
+            TimeSpan.FromSeconds(
+                _settings.RefreshMarginSeconds);
 
         private readonly AuthSessionState _sessionState;
 

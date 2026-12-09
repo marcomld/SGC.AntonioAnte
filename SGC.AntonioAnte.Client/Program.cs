@@ -1,8 +1,9 @@
-
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 using SGC.AntonioAnte.Client;
 using SGC.AntonioAnte.Client.Infrastructure.Http;
 using SGC.AntonioAnte.Client.Infrastructure.Security;
@@ -23,11 +24,33 @@ builder.RootComponents.Add<App>("#app");
 builder.RootComponents.Add<HeadOutlet>("head::after");
 
 // =====================================================
-// 1. CONFIGURACIÓN DE LA API
+// 1. CONFIGURACIÓN CENTRALIZADA DE LA API
 // =====================================================
 
+var apiSection = builder.Configuration
+    .GetRequiredSection(
+        ApiEndpointSettings.SectionName);
+
 var apiSettings = new ApiEndpointSettings(
-    "https://localhost:7245");
+    apiSection["BaseUrl"]
+        ?? throw new InvalidOperationException(
+            "No se configuró la dirección base de la API."),
+
+    apiSection.GetValue<int>(
+        "AuthTimeoutSeconds", 60),
+
+    apiSection.GetValue<int>(
+        "RequestTimeoutSeconds", 100),
+
+    apiSection.GetValue<int>(
+        "InitializationTimeoutSeconds", 15),
+
+    apiSection.GetValue<int>(
+        "RefreshMarginSeconds", 60),
+
+    apiSection.GetValue<int>(
+        "DefaultRetryAfterSeconds", 60)
+);
 
 builder.Services.AddSingleton(apiSettings);
 
@@ -57,6 +80,8 @@ builder.Services.AddScoped<LogoutPendingState>();
 
 builder.Services.AddScoped<AuthSessionInitializer>();
 
+builder.Services.AddScoped<LegacyAuthStorageCleaner>();
+
 builder.Services.AddScoped<PasswordRecoveryState>();
 
 // =====================================================
@@ -75,9 +100,12 @@ builder.Services.AddHttpClient(
     "AuthClient",
     client =>
     {
-        client.BaseAddress = apiSettings.BaseAddress;
+        client.BaseAddress =
+            apiSettings.BaseAddress;
 
-        client.Timeout = TimeSpan.FromSeconds(60);
+        client.Timeout =
+            TimeSpan.FromSeconds(
+                apiSettings.AuthTimeoutSeconds);
     })
     .AddHttpMessageHandler<AuthCookieHandler>();
 
@@ -89,7 +117,12 @@ builder.Services.AddHttpClient(
     "SGC.API",
     client =>
     {
-        client.BaseAddress = apiSettings.BaseAddress;
+        client.BaseAddress =
+            apiSettings.BaseAddress;
+
+        client.Timeout =
+            TimeSpan.FromSeconds(
+                apiSettings.RequestTimeoutSeconds);
     })
     .AddHttpMessageHandler<IdentityHandler>();
 
@@ -157,16 +190,43 @@ builder.Services.AddScoped<
 var host = builder.Build();
 
 // =====================================================
-// 10. RESTAURAR SESIÓN ANTES DE RENDERIZAR
+// 10. LIMPIAR CREDENCIALES OBSOLETAS
 // =====================================================
 
-var sessionInitializer = host.Services
-    .GetRequiredService<AuthSessionInitializer>();
+var storageCleaner = host.Services
+    .GetRequiredService<LegacyAuthStorageCleaner>();
 
-using (var initializationTimeout =
-    new CancellationTokenSource(
-        TimeSpan.FromSeconds(15)))
+var sessionState = host.Services
+    .GetRequiredService<AuthSessionState>();
+
+var almacenamientoDisponible = true;
+
+try
 {
+    await storageCleaner.LimpiarAsync();
+}
+catch (JSException)
+{
+    almacenamientoDisponible = false;
+
+    sessionState.LimpiarSesion(
+        EstadoSesionCliente.ConexionNoDisponible);
+}
+
+// =====================================================
+// 11. RESTAURAR SESIÓN EXISTENTE
+// =====================================================
+
+if (almacenamientoDisponible)
+{
+    var sessionInitializer = host.Services
+        .GetRequiredService<AuthSessionInitializer>();
+
+    using var initializationTimeout =
+        new CancellationTokenSource(
+            TimeSpan.FromSeconds(
+                apiSettings.InitializationTimeoutSeconds));
+
     try
     {
         await sessionInitializer.InicializarAsync(
@@ -175,13 +235,13 @@ using (var initializationTimeout =
     catch (OperationCanceledException)
         when (initializationTimeout.IsCancellationRequested)
     {
-        // Permitir iniciar Blazor aunque la API
-        // no haya respondido durante la inicialización.
+        sessionState.CambiarEstado(
+            EstadoSesionCliente.ConexionNoDisponible);
     }
 }
 
 // =====================================================
-// 11. INICIAR APLICACIÓN
+// 12. INICIAR APLICACIÓN
 // =====================================================
 
 await host.RunAsync();

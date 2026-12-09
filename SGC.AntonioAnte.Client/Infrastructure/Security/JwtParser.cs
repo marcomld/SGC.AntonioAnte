@@ -11,21 +11,6 @@ namespace SGC.AntonioAnte.Client.Infrastructure.Security
         private const int MaximaLongitudToken = 65536;
 
         // =============================================
-        // 1. COMPATIBILIDAD TEMPORAL
-        // =============================================
-
-        public static IEnumerable<Claim> ParseClaimsFromJwt(
-            string token)
-        {
-            return TryParse(
-                token,
-                out var claims,
-                out _)
-                    ? claims
-                    : Array.Empty<Claim>();
-        }
-
-        // =============================================
         // 2. LECTURA SEGURA DEL TOKEN
         // =============================================
 

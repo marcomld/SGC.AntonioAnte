@@ -33,12 +33,15 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
 
         private readonly BrowserAuthCoordinator _browserCoordinator;
 
+        private readonly ApiEndpointSettings _apiSettings;
+
         public AuthService(
             IHttpClientFactory httpClientFactory,
             AuthSessionState sessionState,
             AuthOperationCoordinator coordinator,
             LogoutPendingState logoutPending,
-            BrowserAuthCoordinator browserCoordinator)
+            BrowserAuthCoordinator browserCoordinator,
+            ApiEndpointSettings apiSettings)
         {
             _httpClientFactory = httpClientFactory;
 
@@ -49,6 +52,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             _logoutPending = logoutPending;
 
             _browserCoordinator = browserCoordinator;
+
+            _apiSettings = apiSettings;
         }
 
         // =====================================================
@@ -666,7 +671,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                                 await _browserCoordinator
                                     .FinalizarRenovacionAsync(
                                         resultado.ReintentarEnSegundos
-                                            ?? 60);
+                                            ?? _apiSettings.DefaultRetryAfterSeconds);
 
                                 break;
 
@@ -1114,7 +1119,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                         TimeSpan.FromSeconds(
                             Math.Max(
                                 1,
-                                error.ReintentarEnSegundos ?? 60)));
+                                error.ReintentarEnSegundos ??
+                                    _apiSettings.DefaultRetryAfterSeconds)));
 
                     estado =
                         EstadoRenovacionSesion.LimiteSolicitudes;
