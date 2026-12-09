@@ -1,16 +1,20 @@
-﻿@page "/validar-otp"
+@page "/validar-otp"
 @layout AuthLayout
+@using System
+@using System.Linq
+@using System.Threading
+@using System.Threading.Tasks
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
-@using SGC.AntonioAnte.Client.Services.Contracts
 @using SGC.AntonioAnte.Client.Infrastructure.Security
 @implements IDisposable
 @inject NavigationManager Navigation
-@inject ILocalStorageService LocalStorage
 @inject IAuthService AuthService
 @inject PasswordRecoveryState RecoveryState
 
-<div class="d-flex flex-column align-items-center justify-content-center min-vh-100 bg-light-gray px-3">
+<PageTitle>Validar código | SGC Antonio Ante</PageTitle>
+
+<div class="sgc-otp d-flex flex-column align-items-center justify-content-center min-vh-100 bg-light-gray px-3 py-4">
     <div class="login-card shadow-lg w-100" style="max-width: 480px;">
         <div class="card-accent-bar"></div>
 
@@ -20,7 +24,7 @@
                     <i class="bi bi-shield-lock fs-3"></i>
                 </div>
                 <h3 class="fw-bold text-dark">Validar Código</h3>
-                <p class="text-muted small">Ingresa el código de 6 dígitos enviado al correo:<br /><strong class="text-dark">@Email</strong></p>
+                <p class="text-muted small">Si el correo está registrado y habilitado, recibirás un código de 6 dígitos:<br /><strong class="text-dark">@Email</strong></p>
             </div>
 
             @if (!string.IsNullOrEmpty(errorMensaje))
@@ -40,15 +44,16 @@
             }
 
             <div class="mb-4 text-center">
-                <div class="d-flex justify-content-center gap-2 mb-3">
+                <div class="d-flex justify-content-center gap-1 gap-sm-2 mb-3">
                     @for (int i = 0; i < 6; i++)
                     {
                         var currentIndex = i;
                         <input @ref="otpInputs[currentIndex]"
                                type="text"
                                class="form-control text-center fw-bold fs-4 otp-input shadow-sm"
-                               value="@otpArray[currentIndex]"
-                               @oninput="@(e => HandleOtpInput(e, currentIndex))"
+                               @bind:get="otpArray[currentIndex]"
+                               @bind:set="@((string valor) => HandleOtpInput(valor, currentIndex))"
+                               @bind:event="oninput"
                                @onkeydown="@(e => HandleOtpKeyDown(e, currentIndex))"
                                inputmode="numeric"
                                autocomplete="@(currentIndex == 0 ? "one-time-code" : "off")"
@@ -59,7 +64,7 @@
                 @if (procesando)
                 {
                     <div class="small fw-bold mt-2" style="color: var(--brand-accent);">
-                        <span class="spinner-border spinner-border-sm me-1" role="status"></span> Validando código con el servidor...
+                        <span class="spinner-border spinner-border-sm me-1" role="status"></span> @(reenviando ? "Solicitando código..." : "Validando código con el servidor...")
                     </div>
                 }
             </div>
@@ -79,36 +84,39 @@
             </div>
             
             <div class="text-center mt-3">
-                <a href="login" class="small text-decoration-none text-muted fw-semibold">Cancelar</a>
+                <button type="button" class="btn btn-link small text-decoration-none text-muted fw-semibold" @onclick="Cancelar" disabled="@procesando">Cancelar</button>
             </div>
         </div>
     </div>
 </div>
 
 <style>
-    .bg-light-gray {
+    .sgc-otp.bg-light-gray {
         background-color: var(--bg-body, #f8fafc);
     }
 
-    .login-card {
+    .sgc-otp .login-card {
         background-color: var(--bg-surface, #ffffff);
         border-radius: var(--radius-lg, 1rem);
         border: 1px solid var(--border-color, #e2e8f0);
+        overflow: hidden;
     }
 
-    .card-accent-bar {
+    .sgc-otp .card-accent-bar {
         height: 4px;
         width: 100%;
         background: linear-gradient(90deg, #2563eb 0%, #7c3aed 100%);
     }
 
-    .link-accent {
+    .sgc-otp .link-accent {
         color: var(--brand-accent, #2563eb);
         font-weight: 600;
     }
 
-    .otp-input {
-        width: 45px;
+    .sgc-otp .otp-input {
+        width: clamp(30px, 10vw, 45px);
+        min-width: 0;
+        padding: 0;
         height: 55px;
         border-radius: 0.5rem;
         border: 2px solid #e2e8f0;
@@ -116,7 +124,7 @@
         transition: border-color 0.2s;
     }
 
-        .otp-input:focus {
+        .sgc-otp .otp-input:focus {
             border-color: var(--brand-accent, #2563eb);
             outline: none;
             box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
@@ -124,186 +132,172 @@
 </style>
 
 @code {
-    [Parameter]
-    [SupplyParameterFromQuery]
-    public string? Email { get; set; }
-
+    private string? Email => RecoveryState.Email;
     private string errorMensaje = string.Empty;
     private string mensajeReenvioExitoso = string.Empty;
-    private bool procesando = false;
-    private bool isDisposed = false;
-    private string[] otpArray = new string[6] { "", "", "", "", "", "" };
-    private ElementReference[] otpInputs = new ElementReference[6];
+    private bool procesando;
+    private bool reenviando;
+    private bool disposed;
+    private readonly CancellationTokenSource vida = new();
+    private readonly string[] otpArray = new string[6] { "", "", "", "", "", "" };
+    private readonly ElementReference[] otpInputs = new ElementReference[6];
+    private int? focoPendiente;
 
-    private const string LLAVE_TIEMPO_RESETEO = "tiempoReenvioCodigo";
-    private int reenvioSegundos = 0;
+    private int reenvioSegundos => RecoveryState.SegundosParaReenvio;
     private bool TemporizadorActivo => reenvioSegundos > 0;
 
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized()
     {
-        if (string.IsNullOrEmpty(Email))
+        if (!RecoveryState.TieneSolicitud)
         {
-            Navigation.NavigateTo("/recuperar-password");
+            Navigation.NavigateTo("recuperar-password", replace: true);
             return;
         }
-
-        var finTemporizadorStr = await LocalStorage.GetItemAsync(LLAVE_TIEMPO_RESETEO);
-        if (!string.IsNullOrEmpty(finTemporizadorStr) && long.TryParse(finTemporizadorStr, out long tiempoExpiracionUnix))
+        if (RecoveryState.TieneAutorizacion)
         {
-            var segundosRestantes = (int)(tiempoExpiracionUnix - DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            if (segundosRestantes > 0)
-            {
-                reenvioSegundos = segundosRestantes;
-                _ = IniciarTemporizador();
-            }
+            Navigation.NavigateTo("nueva-password", replace: true);
+            return;
         }
+        focoPendiente = 0;
+        _ = IniciarTemporizador(vida.Token);
     }
 
-    public void Dispose() => isDisposed = true;
-
-    private async Task HandleOtpInput(
-    ChangeEventArgs e,
-    int index)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (procesando)
-            return;
+        if (disposed || procesando || !focoPendiente.HasValue || !RecoveryState.TieneSolicitud) return;
+        var indice = focoPendiente.Value;
+        focoPendiente = null;
+        try { await otpInputs[indice].FocusAsync(); }
+        catch (Microsoft.JSInterop.JSException) { /* El foco no es un requisito de seguridad. */ }
+    }
 
-        var valor = e.Value?.ToString() ?? string.Empty;
-
-        var digitos = new string(
-            valor.Where(c => c >= '0' && c <= '9')
-                 .Take(6)
-                 .ToArray());
-
+    private async Task HandleOtpInput(string valor, int index)
+    {
+        if (procesando || disposed) return;
+        var digitos = new string((valor ?? string.Empty).Where(c => c >= '0' && c <= '9').Take(6).ToArray());
         errorMensaje = string.Empty;
-
         if (digitos.Length == 0)
         {
             otpArray[index] = string.Empty;
             return;
         }
-
-        // Permite escribir o pegar varios dígitos.
-        for (int i = 0;
-             i < digitos.Length && index + i < 6;
-             i++)
-        {
+        // Pegar seis dígitos completos funciona desde cualquiera de las casillas.
+        if (digitos.Length == 6) index = 0;
+        for (int i = 0; i < digitos.Length && index + i < 6; i++)
             otpArray[index + i] = digitos[i].ToString();
-        }
-
-        if (otpArray.All(x =>
-            x.Length == 1 && x[0] >= '0' && x[0] <= '9'))
+        if (otpArray.All(x => x.Length == 1 && x[0] >= '0' && x[0] <= '9'))
         {
             await VerificarAutocompletadoAsync();
             return;
         }
-
-        var siguiente = Math.Min(index + digitos.Length, 5);
-
-        await otpInputs[siguiente].FocusAsync();
+        focoPendiente = Math.Min(index + digitos.Length, 5);
     }
 
-    private async Task HandleOtpKeyDown(KeyboardEventArgs e, int index)
+    private void HandleOtpKeyDown(KeyboardEventArgs e, int index)
     {
+        if (procesando || disposed) return;
         if (e.Key == "Backspace" && string.IsNullOrEmpty(otpArray[index]) && index > 0)
         {
-            await otpInputs[index - 1].FocusAsync();
-            otpArray[index - 1] = "";
+            otpArray[index - 1] = string.Empty;
+            focoPendiente = index - 1;
             errorMensaje = string.Empty;
         }
+        else if (e.Key == "ArrowLeft" && index > 0) focoPendiente = index - 1;
+        else if (e.Key == "ArrowRight" && index < 5) focoPendiente = index + 1;
     }
 
     private async Task VerificarAutocompletadoAsync()
     {
-        if (procesando || string.IsNullOrWhiteSpace(Email))
-            return;
-
-        if (!otpArray.All(x =>
-            x.Length == 1 && x[0] >= '0' && x[0] <= '9'))
-        {
-            return;
-        }
-
-        var codigoUnido = string.Join("", otpArray);
-
+        var email = Email;
+        if (procesando || disposed || string.IsNullOrWhiteSpace(email) ||
+            !otpArray.All(x => x.Length == 1 && x[0] >= '0' && x[0] <= '9')) return;
         procesando = true;
         errorMensaje = string.Empty;
         mensajeReenvioExitoso = string.Empty;
-
         try
         {
-            var dto = new ValidarOtpDto
+            var dto = new ValidarOtpDto { Email = email, Codigo = string.Join("", otpArray) };
+            var resultado = await AuthService.ValidarOtpAsync(dto, vida.Token);
+            if (disposed) return;
+            if (resultado.Exitoso && !string.IsNullOrWhiteSpace(resultado.ResetToken) && resultado.ExpiraEnSegundos > 0)
             {
-                Email = Email,
-                Codigo = codigoUnido
-            };
-
-            var resultado = await AuthService.ValidarOtpAsync(dto);
-
-            if (resultado.Exitoso &&
-                !string.IsNullOrWhiteSpace(resultado.ResetToken))
-            {
-                RecoveryState.Autorizar(
-                    Email,
-                    resultado.ResetToken,
-                    resultado.ExpiraEnSegundos);
-
-                Array.Fill(otpArray, string.Empty);
-
-                Navigation.NavigateTo("/nueva-password");
-
+                RecoveryState.Autorizar(email, resultado.ResetToken, resultado.ExpiraEnSegundos);
+                Navigation.NavigateTo("nueva-password", replace: true);
                 return;
             }
-
-            errorMensaje = resultado.Mensaje;
-
-            Array.Fill(otpArray, string.Empty);
+            errorMensaje = string.IsNullOrWhiteSpace(resultado.Mensaje) ? "No se pudo validar el código." : resultado.Mensaje;
         }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed) errorMensaje = "No se pudo comprobar el código. Intenta nuevamente."; }
         finally
         {
+            Array.Fill(otpArray, string.Empty);
             procesando = false;
+            if (!disposed) focoPendiente = 0;
         }
     }
 
-    private async Task IniciarTemporizador()
+    private async Task IniciarTemporizador(CancellationToken token)
     {
-        while (reenvioSegundos > 0 && !isDisposed)
+        try
         {
-            await Task.Delay(1000);
-            if (!isDisposed)
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            var anterior = reenvioSegundos;
+            while (await timer.WaitForNextTickAsync(token))
             {
-                reenvioSegundos--;
-                StateHasChanged();
+                if (disposed) return;
+                var actual = reenvioSegundos;
+                if (actual != anterior)
+                {
+                    anterior = actual;
+                    await InvokeAsync(StateHasChanged);
+                }
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private string FormatearTiempo(int segundos) => $"{segundos / 60:D2}:{segundos % 60:D2}";
+    private static string FormatearTiempo(int segundos) => $"{segundos / 60:D2}:{segundos % 60:D2}";
 
     private async Task ReenviarCodigo()
     {
+        var email = Email;
+        if (procesando || TemporizadorActivo || disposed || string.IsNullOrWhiteSpace(email)) return;
         procesando = true;
+        reenviando = true;
         errorMensaje = string.Empty;
         mensajeReenvioExitoso = string.Empty;
-
-        var dtoCorreo = new ForgotPasswordDto { Email = Email! };
-        var resultado = await AuthService.SolicitarRecuperacionAsync(dtoCorreo);
-
-        if (resultado.Exitoso)
+        try
         {
-            mensajeReenvioExitoso = "Se ha enviado un nuevo código seguro a tu correo institucional.";
-            for (int i = 0; i < 6; i++) { otpArray[i] = string.Empty; }
-            await otpInputs[0].FocusAsync();
+            var resultado = await AuthService.SolicitarRecuperacionAsync(new ForgotPasswordDto { Email = email }, vida.Token);
+            if (disposed) return;
+            if (resultado.Exitoso)
+            {
+                RecoveryState.IniciarSolicitud(email);
+                mensajeReenvioExitoso = "Si el correo está registrado y habilitado, recibirás un código de recuperación.";
+                Array.Fill(otpArray, string.Empty);
+                focoPendiente = 0;
+            }
+            else errorMensaje = resultado.Mensaje;
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed) errorMensaje = "No se pudo solicitar otro código. Intenta más tarde."; }
+        finally { procesando = false; reenviando = false; }
+    }
 
-            reenvioSegundos = 120;
-            var nuevoTiempoUnix = DateTimeOffset.UtcNow.AddSeconds(120).ToUnixTimeSeconds();
-            await LocalStorage.SetItemAsync(LLAVE_TIEMPO_RESETEO, nuevoTiempoUnix.ToString());
-            _ = IniciarTemporizador();
-        }
-        else
-        {
-            errorMensaje = "Error al reenviar el código. Intente más tarde.";
-        }
-        procesando = false;
+    private void Cancelar()
+    {
+        RecoveryState.Limpiar();
+        Array.Fill(otpArray, string.Empty);
+        Navigation.NavigateTo("login", replace: true);
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        vida.Cancel();
+        vida.Dispose();
+        Array.Fill(otpArray, string.Empty);
     }
 }

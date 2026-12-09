@@ -1,20 +1,47 @@
-﻿@inherits LayoutComponentBase
+@using System
+@using System.Threading.Tasks
+@inherits LayoutComponentBase
+@using Microsoft.AspNetCore.Components.Authorization
 @using SGC.AntonioAnte.Client.Shared
+@using SGC.AntonioAnte.Client.Infrastructure.Security
+@inject AuthSessionState SessionState
 
-
-<div class="page">
-    <div class="sidebar">
-        <NavMenu />
-    </div>
-
-    <main>
-        @* Esta es la barra superior donde pondremos el Login/Logout *@
-        <div class="top-row px-4">
-            <LoginDisplay />
+<AuthorizeView>
+    <Authorized>
+        <div class="page">
+            <div class="sidebar">
+                <NavMenu />
+            </div>
+            <main>
+                <div class="top-row px-4">
+                    <LoginDisplay />
+                </div>
+                <article class="content px-4">
+                    @if (SessionState.Estado == EstadoSesionCliente.ConexionNoDisponible)
+                    {
+                        <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mt-3 small" role="alert">
+                            <i class="bi bi-wifi-off"></i>
+                            <span>No se pudo comprobar o renovar la sesión con el servidor. Algunas operaciones pueden no estar disponibles.</span>
+                            <a href="login?reautenticar=1" class="alert-link ms-auto">Volver a iniciar sesión</a>
+                        </div>
+                    }
+                    else if (!SessionState.TieneAccessTokenVigente)
+                    {
+                        <div class="alert alert-info mt-3 small" role="status">
+                            <i class="bi bi-arrow-repeat me-1"></i> La sesión se comprobará al realizar la próxima consulta.
+                        </div>
+                    }
+                    @Body
+                </article>
+            </main>
         </div>
-
-        <article class="content px-4">
-            @Body
-        </article>
-    </main>
-</div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin Estado="@SessionState.Estado" />
+    </NotAuthorized>
+    <Authorizing>
+        <div class="min-vh-100 d-flex align-items-center justify-content-center" role="status">
+            <span class="spinner-border text-primary me-2" aria-hidden="true"></span> Comprobando sesión...
+        </div>
+    </Authorizing>
+</AuthorizeView>

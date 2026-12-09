@@ -1,0 +1,38 @@
+@using System
+@using System.Threading.Tasks
+@using SGC.AntonioAnte.Client.Infrastructure.Security
+@inject NavigationManager Navigation
+
+<div class="min-vh-100 d-flex align-items-center justify-content-center bg-light px-3" role="status">
+    <div class="text-center text-muted">
+        <span class="spinner-border text-primary mb-3" aria-hidden="true"></span>
+        <p>@(Estado == EstadoSesionCliente.Cerrando ? "Cerrando sesión..." : "Redirigiendo al inicio de sesión...")</p>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EstadoSesionCliente Estado { get; set; }
+    private bool navegando;
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (navegando || Estado == EstadoSesionCliente.Cerrando ||
+            Estado == EstadoSesionCliente.Restaurando || Estado == EstadoSesionCliente.NoInicializada)
+            return Task.CompletedTask;
+
+        navegando = true;
+        var ruta = Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0];
+        var aviso = Estado switch
+        {
+            EstadoSesionCliente.RevocacionPendiente => "logout-pendiente",
+            EstadoSesionCliente.ConexionNoDisponible => "conexion",
+            _ => string.Empty
+        };
+        // No transmitir rutas de recuperación ni parámetros de cierre de sesión.
+        if (string.IsNullOrEmpty(aviso))
+            Navigation.NavigateTo("login?returnUrl=" + Uri.EscapeDataString(ruta), replace: true);
+        else
+            Navigation.NavigateTo("login?aviso=" + aviso, replace: true);
+        return Task.CompletedTask;
+    }
+}

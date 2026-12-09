@@ -1,18 +1,28 @@
-﻿<CascadingAuthenticationState>
+@using System
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Components.Authorization
+@using SGC.AntonioAnte.Client.Shared
+
+<CascadingAuthenticationState>
     <Router AppAssembly="@typeof(App).Assembly">
         <Found Context="routeData">
             <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
+                <Authorizing>
+                    <div class="alert alert-secondary m-4 shadow-sm" role="status">Comprobando acceso...</div>
+                </Authorizing>
                 <NotAuthorized Context="authState">
                     @if (authState.User.Identity?.IsAuthenticated != true)
                     {
-                        <div class="alert alert-warning m-4 shadow-sm">
-                            <i class="bi bi-exclamation-triangle"></i> Debes iniciar sesión para acceder.
+                        <div class="alert alert-warning m-4 shadow-sm" role="alert">
+                            <i class="bi bi-exclamation-triangle me-1"></i> Debes iniciar sesión para acceder.
+                            <a class="alert-link ms-2" href="login">Ingresar</a>
                         </div>
                     }
                     else
                     {
-                        <div class="alert alert-danger m-4 shadow-sm">
-                            <i class="bi bi-shield-x"></i> No posees los permisos (Claims) necesarios para ver esta página.
+                        <div class="alert alert-danger m-4 shadow-sm" role="alert">
+                            <i class="bi bi-shield-x me-1"></i> No tienes autorización para acceder a esta página.
+                            <a class="alert-link ms-2" href="">Volver al inicio</a>
                         </div>
                     }
                 </NotAuthorized>
@@ -22,8 +32,9 @@
         <NotFound>
             <PageTitle>No encontrado</PageTitle>
             <LayoutView Layout="@typeof(MainLayout)">
-                <div class="alert alert-secondary m-4 shadow-sm">
-                    <i class="bi bi-search"></i> Lo sentimos, no hay nada en esta dirección.
+                <div class="alert alert-secondary m-4 shadow-sm" role="alert">
+                    <i class="bi bi-search me-1"></i> Lo sentimos, no hay nada en esta dirección.
+                    <a class="alert-link ms-2" href="">Volver al inicio</a>
                 </div>
             </LayoutView>
         </NotFound>
