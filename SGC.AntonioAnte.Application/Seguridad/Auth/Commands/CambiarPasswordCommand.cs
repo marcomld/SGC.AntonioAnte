@@ -32,8 +32,13 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
     {
         public CambiarPasswordCommandValidator()
         {
-            RuleFor(x => x.PasswordActual).NotEmpty().MaximumLength(256);
-            RuleFor(x => x.NuevaPassword).NotEmpty().MinimumLength(8).MaximumLength(256);
+            RuleFor(x => x.PasswordActual)
+                .NotEmpty().WithMessage("Ingrese su contraseña actual.")
+                .MaximumLength(256).WithMessage("La contraseña actual no puede superar 256 caracteres.");
+            RuleFor(x => x.NuevaPassword)
+                .NotEmpty().WithMessage("Ingrese la nueva contraseña.")
+                .MinimumLength(8).WithMessage("La nueva contraseña debe tener al menos 8 caracteres.")
+                .MaximumLength(256).WithMessage("La nueva contraseña no puede superar 256 caracteres.");
         }
     }
 
@@ -111,9 +116,17 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 var cambio = await manager.ChangePasswordAsync(usuario, request.PasswordActual, request.NuevaPassword);
                 if (!cambio.Succeeded)
                 {
-                    var error = cambio.Errors.FirstOrDefault(e => e.Code.StartsWith("Password", StringComparison.Ordinal) && e.Code != "PasswordMismatch");
-                    if (error != null)
-                        throw new AuthException("PASSWORD_NO_VALIDA", error.Description, 400);
+                    var errores = cambio.Errors.ToArray();
+                    // Un fallo de persistencia o concurrencia no se debe presentar
+                    // como un incumplimiento de la política de contraseña.
+                    if (errores.Length > 0 && errores.All(e =>
+                        e.Code.StartsWith("Password", StringComparison.Ordinal) &&
+                        e.Code != "PasswordMismatch"))
+                    {
+                        var mensajes = errores.Select(e => TraducirErrorPassword(
+                            e.Code, manager.Options.Password)).Distinct();
+                        throw new AuthException("PASSWORD_NO_VALIDA", string.Join(" ", mensajes), 400);
+                    }
                     ExigirExito(cambio);
                 }
 
@@ -144,6 +157,22 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 });
                 return new OperacionResultadoDto { Exitoso = true, Mensaje = "Contraseña actualizada. Inicie sesión nuevamente." };
             }, cancellationToken);
+        }
+
+        // Traducir códigos estables de Identity, sin exponer descripciones internas.
+        // Los límites se obtienen de la configuración efectiva del servidor.
+        private static string TraducirErrorPassword(string codigo, PasswordOptions opciones)
+        {
+            return codigo switch
+            {
+                "PasswordTooShort" => $"La nueva contraseña debe tener al menos {opciones.RequiredLength} caracteres.",
+                "PasswordRequiresDigit" => "La nueva contraseña debe contener al menos un número (0-9).",
+                "PasswordRequiresLower" => "La nueva contraseña debe contener al menos una letra minúscula (a-z).",
+                "PasswordRequiresUpper" => "La nueva contraseña debe contener al menos una letra mayúscula (A-Z).",
+                "PasswordRequiresNonAlphanumeric" => "La nueva contraseña debe contener al menos un carácter no alfanumérico.",
+                "PasswordRequiresUniqueChars" => $"La nueva contraseña debe contener al menos {opciones.RequiredUniqueChars} caracteres diferentes.",
+                _ => "La nueva contraseña no cumple la política de seguridad."
+            };
         }
 
         private static void ExigirExito(IdentityResult resultado)

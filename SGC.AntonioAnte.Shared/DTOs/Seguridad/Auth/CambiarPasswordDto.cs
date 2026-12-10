@@ -5,7 +5,7 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
     public sealed class CambiarPasswordDto
     {
         [Required(ErrorMessage = "Ingrese su contraseña actual.")]
-        [StringLength(256)]
+        [StringLength(256, ErrorMessage = "La contraseña actual no puede superar 256 caracteres.")]
         public string PasswordActual { get; set; } = string.Empty;
 
         [Required(ErrorMessage = "Ingrese la nueva contraseña.")]
