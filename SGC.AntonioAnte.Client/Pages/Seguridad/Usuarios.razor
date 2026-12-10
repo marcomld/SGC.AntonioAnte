@@ -1,7 +1,8 @@
-﻿@page "/seguridad/usuarios"
+@page "/seguridad/usuarios"
 @attribute [Authorize(Roles = "AdminSistemas,SuperAdmin")]
 @using System.Threading
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using SGC.AntonioAnte.Shared.DTOs.Common
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Departamentos
@@ -174,6 +175,21 @@
                                         <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
                                             <i class="bi bi-shield-lock"></i>
                                         </button>
+                                        <AuthorizeView Roles="SuperAdmin" Context="authRecuperacion">
+                                            @if (funcionario.EstadoActivo &&
+                                                 !string.IsNullOrWhiteSpace(funcionario.Email) &&
+                                                 !(funcionario.Roles?.Any(rol =>
+                                                     string.Equals(rol, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
+                                                     string.Equals(rol, "AdminSistemas", StringComparison.OrdinalIgnoreCase)) ?? false))
+                                            {
+                                                <a class="btn btn-sm btn-outline-primary rounded-2 btn-action"
+                                                   href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"
+                                                   title="Solicitar recuperación de contraseña (requiere correo verificado)"
+                                                   aria-label="Solicitar recuperación de contraseña">
+                                                    <i class="bi bi-key-fill" aria-hidden="true"></i>
+                                                </a>
+                                            }
+                                        </AuthorizeView>
                                         @if (funcionario.EstadoActivo)
                                         {
                                             <button class="btn btn-sm btn-outline-danger rounded-2 btn-action" title="Desactivar Funcionario (Soft Delete)" @onclick="() => SolicitarCambioEstado(funcionario)">

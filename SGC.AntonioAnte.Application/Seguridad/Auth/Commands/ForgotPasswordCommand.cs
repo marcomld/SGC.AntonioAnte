@@ -1,4 +1,4 @@
-﻿using FluentValidation;
+using FluentValidation;
 using MediatR;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -24,7 +24,14 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
     public record ForgotPasswordCommand(
         string Email
-    ) : IRequest<bool>;
+    ) : IRequest<bool>
+    {
+        // Solo se establecen desde el comando administrativo interno.
+        // No forman parte del ForgotPasswordDto de la API pública.
+        public Guid? UsuarioEsperadoId { get; init; }
+
+        public string? SecurityStampEsperado { get; init; }
+    }
 
     // =====================================================
     // 2. VALIDATOR
@@ -95,6 +102,30 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         {
             var email = request.Email.Trim();
 
+            var esAdministrativa = request.UsuarioEsperadoId.HasValue;
+            var actorAdministrativoId = esAdministrativa
+                ? _currentUserService.UsuarioIdGuid
+                : null;
+            var sesionAdministrativaId = esAdministrativa
+                ? _currentUserService.SesionId
+                : null;
+
+            // No aceptar una solicitud administrativa incompleta.
+            if (esAdministrativa &&
+                (!actorAdministrativoId.HasValue ||
+                 actorAdministrativoId.Value == Guid.Empty ||
+                 !sesionAdministrativaId.HasValue ||
+                 sesionAdministrativaId.Value == Guid.Empty ||
+                 request.UsuarioEsperadoId == Guid.Empty ||
+                 request.UsuarioEsperadoId == actorAdministrativoId ||
+                 string.IsNullOrWhiteSpace(request.SecurityStampEsperado)))
+            {
+                return true;
+            }
+
+            if (!esAdministrativa && request.SecurityStampEsperado != null)
+                return true;
+
             // =============================================
             // 1. LOCALIZAR FUNCIONARIO
             // =============================================
@@ -109,7 +140,18 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 return true;
             }
 
+            if (esAdministrativa &&
+                !await EsDestinoAdministrativoValidoAsync(
+                    request, usuarioLocalizado, _userManager))
+            {
+                return true;
+            }
+
             var usuarioId = usuarioLocalizado.Id;
+
+            // Mantener el actor y el recurso separados en auditoría.
+            // Se conserva la atribución histórica de la recuperación pública.
+            var actorAuditoriaId = actorAdministrativoId ?? usuarioId;
 
             // Generar valores estables fuera del bloque
             // transaccional reintentable.
@@ -141,6 +183,41 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         }
 
                         var ahora = DateTime.UtcNow;
+
+                        // Revalidar el destino dentro de su bloqueo de seguridad.
+                        // Un cambio de correo, stamp o privilegios no debe
+                        // permitir que la solicitud administrativa continúe.
+                        if (esAdministrativa)
+                        {
+                            if (!await EsDestinoAdministrativoValidoAsync(
+                                    request, usuario, userManager))
+                            {
+                                return null;
+                            }
+
+                            // Revalidar también la autorización del solicitante.
+                            var actor = await userManager.FindByIdAsync(
+                                actorAdministrativoId!.Value.ToString());
+
+                            var sesionActor = await context.SesionesUsuario
+                                .AsNoTracking()
+                                .SingleOrDefaultAsync(
+                                    x => x.Id == sesionAdministrativaId!.Value &&
+                                         x.UsuarioId == actorAdministrativoId.Value,
+                                    ct);
+
+                            if (actor == null || !actor.EstadoActivo ||
+                                sesionActor == null ||
+                                sesionActor.FechaRevocacion.HasValue ||
+                                sesionActor.FechaExpiracion <= ahora ||
+                                !string.Equals(sesionActor.SecurityStamp,
+                                    actor.SecurityStamp, StringComparison.Ordinal) ||
+                                !await userManager.IsInRoleAsync(actor, "SuperAdmin") ||
+                                await userManager.IsLockedOutAsync(actor))
+                            {
+                                return null;
+                            }
+                        }
 
                         var securityStamp =
                             await userManager
@@ -225,8 +302,12 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         RegistrarAuditoria(
                             context,
                             usuarioId,
+                            actorAuditoriaId,
                             AuditActions
                                 .SolicitarRecuperacionPassword,
+                            (esAdministrativa
+                                ? "Recuperación administrativa. "
+                                : string.Empty) +
                             "Desafío OTP generado y almacenado. " +
                             "Pendiente de envío.");
 
@@ -295,6 +376,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         RegistrarAuditoria(
                             context,
                             usuarioId,
+                            actorAuditoriaId,
                             AuditActions.OtpCorreoEnviado,
                             "Envío de correo OTP aceptado " +
                             "por el servicio de correo.");
@@ -336,6 +418,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                     RegistrarAuditoria(
                         context,
                         usuarioId,
+                        actorAuditoriaId,
                         AuditActions.OtpEnvioFallido,
                         "El servicio de correo informó " +
                         "un fallo durante el envío del OTP.");
@@ -346,6 +429,32 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
             // Respuesta genérica incluso cuando SMTP falla.
             return true;
+        }
+
+        private static async Task<bool> EsDestinoAdministrativoValidoAsync(
+            ForgotPasswordCommand request,
+            Usuario usuario,
+            UserManager<Usuario> userManager)
+        {
+            if (usuario.Id != request.UsuarioEsperadoId ||
+                !usuario.EstadoActivo ||
+                !usuario.EmailConfirmed ||
+                string.IsNullOrWhiteSpace(usuario.Email) ||
+                string.IsNullOrWhiteSpace(request.SecurityStampEsperado))
+            {
+                return false;
+            }
+
+            var stamp = await userManager.GetSecurityStampAsync(usuario);
+
+            if (!string.Equals(stamp, request.SecurityStampEsperado,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return !await userManager.IsInRoleAsync(usuario, "SuperAdmin") &&
+                   !await userManager.IsInRoleAsync(usuario, "AdminSistemas");
         }
 
         // =====================================================
@@ -385,12 +494,13 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         private void RegistrarAuditoria(
             IApplicationDbContext context,
             Guid usuarioId,
+            Guid actorAuditoriaId,
             string accion,
             string detalle)
         {
             context.Auditorias.Add(new Auditoria
             {
-                UsuarioId = usuarioId,
+                UsuarioId = actorAuditoriaId,
 
                 Accion = accion,
 

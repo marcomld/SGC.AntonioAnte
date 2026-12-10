@@ -21,6 +21,7 @@
             </button>
             <ul class="dropdown-menu dropdown-menu-end shadow-lg border-0 mt-2" aria-labelledby="userDropdown">
                 <li><div class="px-3 py-2 border-bottom mb-2"><span class="d-block small text-muted">Usuario</span><span class="fw-bold text-dark">@context.User.Identity?.Name</span></div></li>
+                <li><a href="seguridad/cambiar-password" class="dropdown-item d-flex align-items-center gap-2"><i class="bi bi-key"></i> Cambiar contraseña</a></li>
                 <li><hr class="dropdown-divider" /></li>
                 <li>
                     <button class="dropdown-item d-flex align-items-center gap-2 text-danger" @onclick="BeginLogOut" disabled="@cerrando">
