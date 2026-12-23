@@ -1,14 +1,16 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
-namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles
+namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles;
+
+public class RolePermissionDto
 {
-    public class RolePermissionDto
-    {
-        public Guid RolId { get; set; }
-        public List<PermissionDto> Permisos { get; set; } = new();
-    }
+    [JsonRequired]
+    public Guid RolId { get; set; }
+
+    // Una lista explícitamente vacía retira las concesiones de esta matriz.
+    [JsonRequired, Required(ErrorMessage = "Debe enviar la lista de permisos.")]
+    public List<PermissionDto> Permisos { get; set; } = new();
 }

@@ -207,7 +207,7 @@
                                         <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalEditar(funcionario)">
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
+                                        <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" disabled="@(EsProtegido(funcionario) || guardandoPermisos)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
                                             <i class="bi bi-shield-lock"></i>
                                         </button>
                                         <AuthorizeView Roles="SuperAdmin" Context="authRecuperacion">
@@ -373,19 +373,27 @@
                             </div>
                             <div class="col-md-6">
                                 <div class="form-floating">
-                                    <InputSelect id="ddlRolCrear" class="form-select" @bind-Value="modeloCreacion.RolAsignado" disabled="@procesandoModalCrear">
-                                        <option value="">-- Seleccionar --</option>
-                                        @if (listaRoles != null)
+                                    <InputSelect id="ddlRolCrear" class="form-select"
+                                                 @bind-Value="modeloCreacion.RolAsignado"
+                                                 disabled="@(procesandoModalCrear || !esSuperAdmin || !PuedeRegistrarFuncionario)">
+                                        @if (esSuperAdmin || !PuedeRegistrarFuncionario)
                                         {
-                                            @foreach (var rol in listaRoles.Where(r => !EsRolProtegido(r.Nombre)))
-                                            {
-                                                <option value="@rol.Nombre">@rol.Nombre</option>
-                                            }
+                                            <option value="">-- Seleccionar --</option>
+                                        }
+                                        @foreach (var rol in RolesDisponiblesCreacion)
+                                        {
+                                            <option value="@rol.Nombre">@rol.Nombre</option>
                                         }
                                     </InputSelect>
                                     <label for="ddlRolCrear">Rol de Seguridad Base</label>
                                     <ValidationMessage For="@(() => modeloCreacion.RolAsignado)" class="text-danger small mt-1" />
                                 </div>
+                                @if (!esSuperAdmin && esAdminSistemas)
+                                {
+                                    <small class="text-muted d-block mt-1">
+                                        <i class="bi bi-lock-fill me-1"></i>Perfil inicial asignado automáticamente.
+                                    </small>
+                                }
                             </div>
                             <div class="col-12">
                                 <div class="alert alert-info small mb-0">
@@ -397,7 +405,7 @@
 
                         <div class="d-flex justify-content-end gap-2 mt-4">
                             <button type="button" class="btn btn-light fw-semibold text-muted px-4" @onclick="CerrarModalCrear" disabled="@procesandoModalCrear">Cancelar</button>
-                            <button type="submit" class="btn btn-primary fw-semibold shadow-sm px-4" disabled="@procesandoModalCrear">
+                            <button type="submit" class="btn btn-primary fw-semibold shadow-sm px-4" disabled="@(procesandoModalCrear || !PuedeRegistrarFuncionario)">
                                 @if (procesandoModalCrear)
                                 {
                                     <span class="spinner-border spinner-border-sm me-1"></span> <span>Guardando...</span>
@@ -427,7 +435,7 @@
                             Funcionario: <span class="fw-bold text-primary">@usuarioSeleccionado.Nombres @usuarioSeleccionado.Apellidos</span> (@usuarioSeleccionado.Email)
                         </p>
                     </div>
-                    <button type="button" class="btn-close" @onclick="CerrarModalPermisos"></button>
+                    <button type="button" class="btn-close" @onclick="CerrarModalPermisos" disabled="@guardandoPermisos"></button>
                 </div>
                 <div class="modal-body p-4">
                     @if (permisosUsuario == null)
@@ -440,7 +448,7 @@
                     else if (!permisosUsuario.Any())
                     {
                         <div class="text-center py-4 bg-light rounded-3">
-                            <p class="text-muted small mb-0">No hay permisos registrados en el catálogo maestro.</p>
+                            <p class="text-muted small mb-0">No se pudo obtener la matriz completa. Cierre y vuelva a abrir para actualizarla.</p>
                         </div>
                     }
                     else
@@ -465,8 +473,8 @@
                                                     <div class="form-check form-switch m-0 p-0 me-3">
                                                         <input class="form-check-input m-0 fs-5 mt-1 cursor-pointer" type="checkbox"
                                                                id="user_perm_@clavePermiso"
-                                                               checked="@estaActivo"
-                                                               disabled="@esHeredado"
+                                                               checked="@(esHeredado || estaActivo)"
+                                                               disabled="@(esHeredado || guardandoPermisos || !esSuperAdmin)"
                                                                @onchange="@(e => AlternarPermisoUsuario(clavePermiso, e.Value))" />
                                                     </div>
                                                     <div class="flex-grow-1 w-100">
@@ -477,8 +485,8 @@
 
                                                             @if (esHeredado)
                                                             {
-                                                                <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle rounded-pill px-2 py-1" style="font-size: 0.65rem;">
-                                                                    <i class="bi bi-shield-check me-1"></i> Rol: @perm.NombreRolOrigen
+                                                                <span class="badge bg-secondary-subtle text-secondary text-wrap text-break border rounded-2 px-2 py-1" style="font-size: 0.65rem;">
+                                                                    <i class="bi bi-shield-check me-1"></i> Roles: @perm.NombreRolOrigen
                                                                 </span>
                                                             }
                                                             else if (estaActivo)
@@ -488,6 +496,15 @@
                                                                 </span>
                                                             }
                                                         </div>
+                                                        @if (esHeredado && perm.EsDirecto)
+                                                        {
+                                                            <label class="small d-block my-1">
+                                                                <input type="checkbox" checked="@estaActivo" disabled="@(guardandoPermisos || !esSuperAdmin)"
+                                                                       @onchange="@(e => AlternarPermisoUsuario(clavePermiso, e.Value))" />
+                                                                Mantener también como permiso directo
+                                                            </label>
+                                                            <small class="text-muted">Al retirarlo conserva el acceso por rol.</small>
+                                                        }
                                                         <label class="text-muted d-block cursor-pointer" for="user_perm_@clavePermiso" style="font-size: 0.75rem; line-height: 1.3;">@perm.Descripcion</label>
                                                     </div>
                                                 </div>
@@ -500,15 +517,15 @@
                     }
                 </div>
                 <div class="modal-footer border-top-0 pt-3 pb-4 px-4 bg-light">
-                    <button type="button" class="btn btn-light fw-semibold text-muted" @onclick="CerrarModalPermisos">Cancelar</button>
-                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisosUsuario" disabled="@guardandoPermisos">
+                    <button type="button" class="btn btn-light fw-semibold text-muted" @onclick="CerrarModalPermisos" disabled="@guardandoPermisos">Cancelar</button>
+                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisosUsuario" disabled="@(guardandoPermisos || !esSuperAdmin || permisosUsuario == null || permisosUsuario.Count == 0)">
                         @if (guardandoPermisos)
                         {
                             <span class="spinner-border spinner-border-sm me-1"></span> <span>Guardando...</span>
                         }
                         else
                         {
-                            <span>Guardar Permisos</span>
+                            <span>@(esSuperAdmin ? "Guardar permisos" : "Solo lectura")</span>
                         }
                     </button>
                 </div>
@@ -550,7 +567,7 @@
                         </div>
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!puedeEditarCorreo || procesandoModalEditar)" />
+                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!esSuperAdmin || procesandoModalEditar)" />
                             <label for="txtEditEmail">Correo Institucional</label>
                             <ValidationMessage For="@(() => modeloEdicion.Email)" class="text-danger small mt-1" />
                         </div>
@@ -802,6 +819,20 @@
     private List<DepartamentoDto>? listaDepartamentos = null;
     private List<RoleResponseDto>? listaRoles = null;
 
+    private const string RolFuncionarioBase = "FuncionarioBase";
+    private bool esAdminSistemas;
+
+    private IEnumerable<RoleResponseDto> RolesDisponiblesCreacion =>
+        (listaRoles ?? new List<RoleResponseDto>())
+            .Where(r => !EsRolProtegido(r.Nombre))
+            .Where(r => esSuperAdmin ||
+                (esAdminSistemas && string.Equals(r.Nombre, RolFuncionarioBase,
+                    StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(r => r.Nombre);
+
+    private bool PuedeRegistrarFuncionario =>
+        (esSuperAdmin || esAdminSistemas) && RolesDisponiblesCreacion.Any();
+
     private string toastMensaje = string.Empty;
     private bool toastEsExito = true;
     private CancellationTokenSource? toastCts;
@@ -812,7 +843,7 @@
     private string mensajeEnvio = string.Empty;
     private ElementReference cerrarEnvio;
     private bool procesandoEstado;
-    private bool puedeEditarCorreo;
+    private bool esSuperAdmin;
     private bool mostrarModalCrear = false;
     private bool procesandoModalCrear = false;
     private string modalCrearErrorMensaje = string.Empty;
@@ -833,7 +864,10 @@
 
     protected override async Task OnInitializedAsync()
     {
-        puedeEditarCorreo = (await AuthStateProvider.GetAuthenticationStateAsync()).User.IsInRole("SuperAdmin");
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var usuario = authState.User;
+        esSuperAdmin = usuario.IsInRole("SuperAdmin");
+        esAdminSistemas = usuario.IsInRole("AdminSistemas");
         listaDepartamentos = await DepartamentoService.ObtenerTodosAsync();
         listaRoles = await RoleService.ObtenerTodosLosRolesAsync();
         await CargarNominaUsuariosPaginada();
@@ -913,6 +947,18 @@
     {
         modeloCreacion = new CreateUsuarioDto();
         modalCrearErrorMensaje = string.Empty;
+
+        if (!esSuperAdmin && esAdminSistemas)
+        {
+            modeloCreacion.RolAsignado = RolesDisponiblesCreacion.FirstOrDefault()?.Nombre
+                ?? string.Empty;
+        }
+
+        if (!PuedeRegistrarFuncionario)
+        {
+            modalCrearErrorMensaje = "No existen roles disponibles para registrar funcionarios.";
+        }
+
         mostrarModalCrear = true;
     }
 
@@ -921,6 +967,14 @@
     private async Task GuardarNuevoFuncionario()
     {
         if (procesandoModalCrear) return;
+
+        if (!PuedeRegistrarFuncionario || !RolesDisponiblesCreacion.Any(r =>
+            string.Equals(r.Nombre, modeloCreacion.RolAsignado, StringComparison.OrdinalIgnoreCase)))
+        {
+            modalCrearErrorMensaje = "El rol seleccionado no está disponible para esta operación.";
+            return;
+        }
+
         procesandoModalCrear = true;
         modalCrearErrorMensaje = string.Empty;
 
@@ -951,24 +1005,33 @@
     }
 
     // --- MÉTODOS PERMISOS GRANULARES ---
+    private int versionMatriz;
     private async Task AbrirModalPermisosUsuario(UsuarioResponseDto usuario)
     {
+        if (guardandoPermisos || EsProtegido(usuario)) return;
+        var version = ++versionMatriz;
         usuarioSeleccionado = usuario;
         mostrarModalPermisos = true;
         permisosUsuario = null;
-
-        var res = await RoleService.ObtenerPermisosUsuarioAsync(usuario.Id);
-        var listaCruda = res ?? new List<PermissionDto>();
-
-        permisosUsuario = listaCruda
-            .GroupBy(p => ObtenerClavePermiso(p))
-            .Select(g => g.First())
-            .ToList();
-
-        estadoPermisosSeleccionados = permisosUsuario.ToDictionary(
-            p => ObtenerClavePermiso(p),
-            p => p.EstaActivo
-        );
+        estadoPermisosSeleccionados.Clear();
+        try
+        {
+            var res = await RoleService.ObtenerPermisosUsuarioAsync(usuario.Id);
+            if (version != versionMatriz) return;
+            var catalogo = SGC.AntonioAnte.Shared.Constants.Permissions.ObtenerCatalogoMaestro();
+            if (res == null || res.Count != catalogo.Count ||
+                res.Any(p => p == null || !SGC.AntonioAnte.Shared.Constants.Permissions.EsValido(p.TipoClaim, p.ValorClaim)
+                    || p.EstaActivo != (p.EsDirecto || p.EsHeredadoDeRol)) ||
+                res.Select(p => p.ValorClaim).Distinct(StringComparer.Ordinal).Count() != catalogo.Count)
+            {
+                permisosUsuario = new();
+                return;
+            }
+            permisosUsuario = res.ToList();
+            estadoPermisosSeleccionados = permisosUsuario.ToDictionary(
+                p => p.ValorClaim, p => p.EsDirecto, StringComparer.Ordinal);
+        }
+        catch (Exception) { if (version == versionMatriz) permisosUsuario = new(); }
     }
 
     private string ObtenerClavePermiso(PermissionDto p)
@@ -989,36 +1052,32 @@
 
     private async Task GuardarPermisosUsuario()
     {
-        if (usuarioSeleccionado == null || permisosUsuario == null) return;
-        guardandoPermisos = true;
-
-        var permisosDirectosEspeciales = permisosUsuario
-            .Where(p => !p.EsHeredadoDeRol && estadoPermisosSeleccionados.TryGetValue(ObtenerClavePermiso(p), out bool activo) && activo)
-            .ToList();
+        if (!esSuperAdmin || guardandoPermisos || usuarioSeleccionado == null ||
+            permisosUsuario == null || permisosUsuario.Count == 0) return;
 
         var dto = new RolePermissionDto
         {
-            RolId = usuarioSeleccionado.Id,
-            Permisos = permisosDirectosEspeciales
+            RolId = usuarioSeleccionado.Id, // Contrato existente del endpoint de usuario.
+            Permisos = permisosUsuario.Where(p => estadoPermisosSeleccionados[p.ValorClaim])
+                .Select(p => new PermissionDto { TipoClaim = p.TipoClaim, ValorClaim = p.ValorClaim, EstaActivo = true })
+                .ToList()
         };
-
-        var resultado = await RoleService.AsignarPermisosUsuarioAsync(dto);
-
-        if (resultado.Exitoso)
+        guardandoPermisos = true;
+        OperacionResultadoDto resultado;
+        try { resultado = await RoleService.AsignarPermisosUsuarioAsync(dto); }
+        catch (Exception)
         {
-            await MostrarToast(resultado.Mensaje ?? "Permisos granulares del funcionario actualizados correctamente.", true);
-            CerrarModalPermisos();
+            resultado = OperacionResultadoDto.Fallo("No se pudo confirmar la operación. Vuelva a consultar la matriz.");
         }
-        else
-        {
-            await MostrarToast(resultado.Mensaje ?? "No se pudieron guardar los permisos granulares.", false);
-        }
-
-        guardandoPermisos = false;
+        finally { guardandoPermisos = false; }
+        if (resultado.Exitoso) CerrarModalPermisos();
+        await MostrarToast(resultado.Mensaje, resultado.Exitoso);
     }
 
     private void CerrarModalPermisos()
     {
+        if (guardandoPermisos) return;
+        versionMatriz++;
         mostrarModalPermisos = false;
         usuarioSeleccionado = null;
         permisosUsuario = null;

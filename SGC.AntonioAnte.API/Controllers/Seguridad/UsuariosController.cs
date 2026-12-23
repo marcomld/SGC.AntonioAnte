@@ -50,6 +50,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         [EnableRateLimiting("PasswordRecovery")]
         public async Task<IActionResult> SolicitarActivacion(Guid id, CancellationToken ct)
             => Responder(await _mediator.Send(new SolicitarActivacionUsuarioCommand(id), ct));
+        [Authorize(Roles = "SuperAdmin")]
         [HttpPost("{id:guid}/permisos")]
         public async Task<IActionResult> AsignarPermiso(Guid id, [FromBody] UserPermissionDto dto, CancellationToken ct)
             => Responder(await _mediator.Send(new AsignarPermisoUsuarioCommand(id, dto.TipoClaim, dto.ValorClaim), ct));

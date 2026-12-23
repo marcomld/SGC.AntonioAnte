@@ -1,4 +1,5 @@
 using FluentValidation;
+using SGC.AntonioAnte.Application.Seguridad.Roles.Policies;
 using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
@@ -120,7 +121,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
             var registro = await _executor.ExecuteAsync(
                 async (context, userManager, roleManager, ct) =>
                 {
-                    await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
+                    var actor = await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
                     var ahora = DateTime.UtcNow;
                     // Reconocer un posible commit anterior durante un reintento de la estrategia SQL.
                     var registrado = await userManager.FindByIdAsync(nuevoId.ToString());
@@ -141,25 +142,23 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     var nombreRol = rol.Name!;
 
-                    // Restricción provisional.
-                    // Las cuentas privilegiadas se administrarán
-                    // mediante un procedimiento específico.
-
-                    if (string.Equals(
-                            nombreRol,
-                            "SuperAdmin",
-                            StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(
-                            nombreRol,
-                            "AdminSistemas",
-                            StringComparison.OrdinalIgnoreCase))
+                    // Los perfiles administrativos se provisionan por un procedimiento controlado.
+                    if (RolesReservadosPolicy.EsReservado(roleManager, rol))
                     {
                         throw new AuthException(
                             AuthErrorCodes.AccesoDenegado,
-                            "Las cuentas administrativas requieren " +
-                            "un procedimiento específico.",
+                            "Las cuentas administrativas requieren un procedimiento específico.",
                             403);
                     }
+
+                    if (!await userManager.IsInRoleAsync(actor, RolesReservadosPolicy.SuperAdmin)
+                        && !PerfilInicial.EsBase(nombreRol))
+                        throw new AuthException(AuthErrorCodes.AccesoDenegado,
+                            "Solo puede registrar funcionarios con el perfil FuncionarioBase.", 403);
+
+                    if (PerfilInicial.EsBase(nombreRol) && (await roleManager.GetClaimsAsync(rol)).Any())
+                        throw new AuthException(AuthErrorCodes.AccesoDenegado,
+                            "FuncionarioBase debe estar libre de permisos y otros claims.", 403);
 
                     // 2. Validar departamento.
 

@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity;
+using SGC.AntonioAnte.Application.Seguridad.Roles.Policies;
 using Microsoft.EntityFrameworkCore;
 using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
@@ -38,6 +39,43 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             _currentUserService = currentUserService;
         }
 
+        // La creación comparte el control transaccional de las demás operaciones.
+        public Task<OperacionResultadoDto> CrearRolAsync(string nombre, string descripcion,
+            CancellationToken cancellationToken)
+        {
+            var id = Guid.NewGuid();
+            return _executor.ExecuteAsync(async (context, userManager, roleManager, ct) =>
+            {
+                await ComprobarAdministradorAsync(context, userManager, ct);
+
+                var nombreLimpio = nombre?.Trim();
+                var descripcionLimpia = descripcion?.Trim();
+                if (string.IsNullOrWhiteSpace(nombreLimpio) || nombreLimpio.Length > 50 ||
+                    nombreLimpio.Any(char.IsControl) ||
+                    string.IsNullOrWhiteSpace(descripcionLimpia) || descripcionLimpia.Length > 250)
+                    return OperacionResultadoDto.Fallo("Ingrese un nombre y una descripción válidos.");
+
+                if (RolesReservadosPolicy.EsReservado(roleManager, nombreLimpio))
+                    throw AccesoDenegado("El nombre del rol está reservado.");
+
+                // Reconocer una confirmación previa de la misma operación ante un reintento SQL.
+                var existente = await roleManager.FindByNameAsync(nombreLimpio);
+                if (existente != null)
+                    return existente.Id == id
+                        ? OperacionResultadoDto.Exito("Rol registrado correctamente.", id)
+                        : OperacionResultadoDto.Fallo("El nombre del rol ya existe.");
+
+                var nuevoRol = new Rol { Id = id, Name = nombreLimpio, Descripcion = descripcionLimpia };
+                var resultado = await roleManager.CreateAsync(nuevoRol);
+                if (!resultado.Succeeded && resultado.Errors.Any(e => e.Code == "DuplicateRoleName"))
+                    return OperacionResultadoDto.Fallo("El nombre del rol ya existe.");
+                ComprobarResultadoIdentity(resultado);
+
+                // Se mantiene la auditoría automática de altas de roles del DbContext.
+                return OperacionResultadoDto.Exito("Rol registrado correctamente.", id);
+            }, cancellationToken);
+        }
+
         // =====================================================
         // 1. ASIGNAR O DESASIGNAR ROL
         // =====================================================
@@ -69,7 +107,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             "El rol especificado no existe.");
                     }
 
-                    ProtegerRol(rol);
+                    ProtegerRol(roleManager, rol);
 
                     var nombre = rol.Name!;
 
@@ -161,39 +199,14 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         await userManager.GetClaimsAsync(usuario);
 
                     var claimsPermisos = claimsActuales
-                        .Where(x => x.Type == Permissions.ClaimType)
+                        .Where(x => Permissions.EsValido(x.Type, x.Value))
                         .ToList();
 
                     var actuales = claimsPermisos
                         .Select(x => x.Value)
                         .ToHashSet(StringComparer.Ordinal);
 
-                    // Mantener compatibilidad temporal con
-                    // la matriz actual de la interfaz.
-
-                    var heredados = new HashSet<string>(
-                        StringComparer.Ordinal);
-
-                    var roles =
-                        await userManager.GetRolesAsync(usuario);
-
-                    foreach (var nombreRol in roles)
-                    {
-                        var rol = await roleManager
-                            .FindByNameAsync(nombreRol);
-
-                        if (rol == null)
-                            continue;
-
-                        var claimsRol = await roleManager
-                            .GetClaimsAsync(rol);
-
-                        foreach (var claim in claimsRol.Where(
-                            x => x.Type == Permissions.ClaimType))
-                        {
-                            heredados.Add(claim.Value);
-                        }
-                    }
+                    var heredados = await ObtenerHeredadosAsync(userManager, roleManager, usuario, ct);
 
                     // No convertir automáticamente los permisos
                     // heredados en nuevas concesiones directas.
@@ -300,7 +313,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     400);
             }
 
-            var permiso = valorClaim.Trim();
+            var permiso = valorClaim;
 
             ValidarPermisos(new List<PermissionDto>
             {
@@ -334,6 +347,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             "El permiso ya está asignado.",
                             usuario.Id);
                     }
+
+                    if ((await ObtenerHeredadosAsync(userManager, roleManager, usuario, ct)).Contains(permiso))
+                        return OperacionResultadoDto.Exito("El permiso ya se hereda por rol.", usuario.Id);
 
                     var resultado = await userManager
                         .AddClaimAsync(
@@ -399,13 +415,16 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             "El rol especificado no existe.");
                     }
 
-                    ProtegerRol(rol);
+                    ProtegerRol(roleManager, rol);
+
+                    if (PerfilInicial.EsBase(rol.Name) && nuevos.Count > 0)
+                        throw AccesoDenegado("FuncionarioBase debe permanecer sin permisos.");
 
                     var claimsActuales =
                         await roleManager.GetClaimsAsync(rol);
 
                     var claimsPermisos = claimsActuales
-                        .Where(x => x.Type == Permissions.ClaimType)
+                        .Where(x => Permissions.EsValido(x.Type, x.Value))
                         .ToList();
 
                     var actuales = claimsPermisos
@@ -527,13 +546,17 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             "El rol especificado no existe.");
                     }
 
-                    ProtegerRol(rol);
+                    ProtegerRol(roleManager, rol);
 
-                    var nuevoNombre = nombre.Trim();
+                    var nuevoNombre = nombre?.Trim();
 
-                    var nuevaDescripcion = descripcion.Trim();
+                    var nuevaDescripcion = descripcion?.Trim();
+                    if (string.IsNullOrWhiteSpace(nuevoNombre) || nuevoNombre.Length > 50 ||
+                        nuevoNombre.Any(char.IsControl) || string.IsNullOrWhiteSpace(nuevaDescripcion) ||
+                        nuevaDescripcion.Length > 250)
+                        return OperacionResultadoDto.Fallo("Ingrese un nombre y una descripción válidos.");
 
-                    if (EsRolReservado(nuevoNombre))
+                    if (RolesReservadosPolicy.EsReservado(roleManager, nuevoNombre))
                     {
                         throw AccesoDenegado(
                             "El nombre del rol está reservado.");
@@ -545,6 +568,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         nombreAnterior,
                         nuevoNombre,
                         StringComparison.Ordinal);
+
+                    if (cambioNombre && (PerfilInicial.EsBase(nombreAnterior) || PerfilInicial.EsBase(nuevoNombre)))
+                        throw AccesoDenegado("No se puede cambiar el nombre del perfil inicial ni convertir otro rol en él.");
 
                     var cambioDescripcion =
                         rol.Descripcion != nuevaDescripcion;
@@ -652,7 +678,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             "El rol especificado no existe.");
                     }
 
-                    ProtegerRol(rol);
+                    ProtegerRol(roleManager, rol);
 
                     var usuarios =
                         await userManager.GetUsersInRoleAsync(
@@ -694,8 +720,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             var sesionId =
                 _currentUserService.SesionId;
 
-            if (!actorId.HasValue ||
-                !sesionId.HasValue)
+            if (!actorId.HasValue || actorId.Value == Guid.Empty ||
+                !sesionId.HasValue || sesionId.Value == Guid.Empty)
             {
                 throw new AuthException(
                     AuthErrorCodes.TokenInvalido,
@@ -706,7 +732,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             var actor = await userManager
                 .FindByIdAsync(actorId.Value.ToString());
 
-            if (actor == null || !actor.EstadoActivo)
+            if (actor == null || !actor.EstadoActivo || string.IsNullOrWhiteSpace(actor.SecurityStamp) || await userManager.IsLockedOutAsync(actor))
             {
                 throw AccesoDenegado(
                     "La cuenta administrativa no está autorizada.");
@@ -733,7 +759,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             }
 
             if (!await userManager.IsInRoleAsync(
-                actor, "SuperAdmin"))
+                actor, RolesReservadosPolicy.SuperAdmin))
             {
                 throw AccesoDenegado(
                     "Esta operación requiere autorización de SuperAdmin.");
@@ -755,9 +781,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             }
 
             if (await userManager.IsInRoleAsync(
-                    usuario, "SuperAdmin") ||
+                    usuario, RolesReservadosPolicy.SuperAdmin) ||
                 await userManager.IsInRoleAsync(
-                    usuario, "AdminSistemas"))
+                    usuario, RolesReservadosPolicy.AdminSistemas))
             {
                 throw AccesoDenegado(
                     "Las cuentas administrativas requieren " +
@@ -765,25 +791,10 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             }
         }
 
-        private static void ProtegerRol(Rol rol)
+        private static void ProtegerRol(RoleManager<Rol> manager, Rol rol)
         {
-            if (EsRolReservado(rol.Name))
-            {
-                throw AccesoDenegado(
-                    "No está permitido modificar un rol reservado.");
-            }
-        }
-
-        private static bool EsRolReservado(string? nombre)
-        {
-            return string.Equals(
-                       nombre,
-                       "SuperAdmin",
-                       StringComparison.OrdinalIgnoreCase)
-                || string.Equals(
-                       nombre,
-                       "AdminSistemas",
-                       StringComparison.OrdinalIgnoreCase);
+            if (RolesReservadosPolicy.EsReservado(manager, rol))
+                throw AccesoDenegado("No está permitido modificar un rol reservado.");
         }
 
         private static async Task<Usuario> ObtenerUsuarioAsync(
@@ -803,6 +814,23 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         // 9. VALIDACIÓN DE PERMISOS
         // =====================================================
 
+        private static async Task<HashSet<string>> ObtenerHeredadosAsync(
+            UserManager<Usuario> manager, RoleManager<Rol> roles, Usuario usuario, CancellationToken ct)
+        {
+            var valores = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var nombre in await manager.GetRolesAsync(usuario))
+            {
+                ct.ThrowIfCancellationRequested();
+                var rol = await roles.FindByNameAsync(nombre);
+                if (rol == null)
+                    throw new AuthException(AuthErrorCodes.ConflictoConcurrencia,
+                        "Los roles cambiaron. Actualice la matriz.", 409);
+                foreach (var c in await roles.GetClaimsAsync(rol))
+                    if (Permissions.EsValido(c.Type, c.Value)) valores.Add(c.Value);
+            }
+            return valores;
+        }
+
         private static HashSet<string> ValidarPermisos(
             IEnumerable<PermissionDto> permisos)
         {
@@ -814,20 +842,13 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     400);
             }
 
-            var catalogo = Permissions
-                .ObtenerCatalogoMaestro()
-                .Select(x => x.ValorClaim)
-                .ToHashSet(StringComparer.Ordinal);
-
             var resultado = new HashSet<string>(
                 StringComparer.Ordinal);
 
             foreach (var permiso in permisos)
             {
                 if (permiso == null ||
-                    permiso.TipoClaim != Permissions.ClaimType ||
-                    string.IsNullOrWhiteSpace(permiso.ValorClaim) ||
-                    !catalogo.Contains(permiso.ValorClaim))
+                    !Permissions.EsValido(permiso.TipoClaim, permiso.ValorClaim))
                 {
                     throw new AuthException(
                         AuthErrorCodes.ValidacionFallida,
