@@ -64,6 +64,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 if (string.IsNullOrWhiteSpace(usuario.Email) || !usuario.EmailConfirmed || string.IsNullOrWhiteSpace(usuario.SecurityStamp))
                     throw new AuthException("CORREO_NO_VERIFICADO", "El funcionario necesita un correo previamente verificado.", 400);
 
+                if (!await manager.HasPasswordAsync(usuario))
+                    throw new AuthException("ACTIVACION_PENDIENTE", "El funcionario debe completar la activación inicial.", 400);
+
                 context.Auditorias.Add(new Auditoria
                 {
                     UsuarioId = actor.Id,

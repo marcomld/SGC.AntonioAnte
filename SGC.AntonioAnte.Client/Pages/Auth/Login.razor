@@ -80,7 +80,7 @@
                                 <InputCheckbox id="rememberMe" class="form-check-input" @bind-Value="credenciales.Recordarme" disabled="@(procesando || CuentaBloqueada)" />
                                 <label class="form-check-label text-muted small" for="rememberMe">Recordarme</label>
                             </div>
-                            <button type="button" class="btn btn-link p-0 text-decoration-none small fw-semibold link-accent" disabled="@procesando" @onclick="IrARecuperacion">¿Olvidaste tu contraseña?</button>
+                            <button type="button" class="btn btn-link p-0 text-decoration-none small fw-semibold link-accent" disabled="@procesando" @onclick="IrARecuperacion">Activar cuenta / recuperar contraseña</button>
                         </div>
                         <div class="d-grid gap-2 mb-4">
                             <button type="submit" class="btn btn-primary btn-lg shadow-hover fw-semibold" disabled="@(procesando || CuentaBloqueada)">

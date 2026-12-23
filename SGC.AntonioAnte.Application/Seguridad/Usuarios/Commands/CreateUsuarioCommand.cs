@@ -1,4 +1,5 @@
-﻿using FluentValidation;
+using FluentValidation;
+using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +23,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         string Apellidos,
         string Email,
         Guid? DepartamentoId,
-        string Password,
         string RolAsignado
     ) : IRequest<OperacionResultadoDto>;
 
@@ -49,19 +49,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 .EmailAddress().WithMessage("El formato del correo electrónico no es válido.")
                 .MaximumLength(256).WithMessage("El correo electrónico no puede exceder los 256 caracteres.");
 
-            RuleFor(x => x.Password)
-                .NotEmpty().WithMessage("La contraseña es obligatoria.")
-                .MinimumLength(8).WithMessage("La contraseña debe tener al menos 8 caracteres.")
-                .MaximumLength(256).WithMessage("La contraseña no puede exceder los 256 caracteres.");
+            RuleFor(x => x.DepartamentoId)
+                .Must(x => x.HasValue && x.Value != Guid.Empty)
+                .WithMessage("El departamento municipal es obligatorio.");
 
             RuleFor(x => x.RolAsignado)
-                .NotEmpty().WithMessage("Debe asignar un rol base al funcionario.");
+                .NotEmpty().WithMessage("Debe asignar un rol base al funcionario.")
+                .MaximumLength(256);
         }
 
         private bool ValidarCedulaEcuatoriana(string cedula)
         {
             if (string.IsNullOrWhiteSpace(cedula) || cedula.Length != 10) return false;
-            if (!long.TryParse(cedula, out _)) return false;
+            if (cedula.Any(c => c < '0' || c > '9')) return false;
 
             int provincia = int.Parse(cedula.Substring(0, 2));
             if (provincia < 1 || provincia > 24) return false;
@@ -101,83 +101,31 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         private readonly ICurrentUserService
             _currentUserService;
 
+        private readonly IMediator _mediator;
+
         public CreateUsuarioCommandHandler(
             IAuthorizationTransactionExecutor executor,
-            ICurrentUserService currentUserService)
+            ICurrentUserService currentUserService, IMediator mediator)
         {
             _executor = executor;
             _currentUserService = currentUserService;
+            _mediator = mediator;
         }
 
-        public Task<OperacionResultadoDto> Handle(
+        public async Task<OperacionResultadoDto> Handle(
             CreateUsuarioCommand request,
             CancellationToken cancellationToken)
         {
-            return _executor.ExecuteAsync(
+            var nuevoId = Guid.NewGuid();
+            var registro = await _executor.ExecuteAsync(
                 async (context, userManager, roleManager, ct) =>
                 {
-                    var actorId =
-                        _currentUserService.UsuarioIdGuid;
-
-                    var sesionId =
-                        _currentUserService.SesionId;
-
-                    if (!actorId.HasValue ||
-                        !sesionId.HasValue)
-                    {
-                        throw new AuthException(
-                            AuthErrorCodes.TokenInvalido,
-                            "No existe una identidad autenticada.",
-                            401);
-                    }
-
-                    var actor = await userManager
-                        .FindByIdAsync(actorId.Value.ToString());
-
-                    if (actor == null ||
-                        !actor.EstadoActivo)
-                    {
-                        throw new AuthException(
-                            AuthErrorCodes.AccesoDenegado,
-                            "La cuenta administrativa no está autorizada.",
-                            403);
-                    }
-
+                    await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
                     var ahora = DateTime.UtcNow;
-
-                    var sesionValida =
-                        await context.SesionesUsuario
-                            .AsNoTracking()
-                            .AnyAsync(x =>
-                                x.Id == sesionId.Value &&
-                                x.UsuarioId == actorId.Value &&
-                                x.FechaRevocacion == null &&
-                                x.FechaExpiracion > ahora &&
-                                x.SecurityStamp == actor.SecurityStamp,
-                                ct);
-
-                    if (!sesionValida)
-                    {
-                        throw new AuthException(
-                            AuthErrorCodes.SesionRevocada,
-                            "La sesión administrativa no es válida.",
-                            401);
-                    }
-
-                    var esAdministrador =
-                        await userManager.IsInRoleAsync(
-                            actor, "SuperAdmin")
-                        ||
-                        await userManager.IsInRoleAsync(
-                            actor, "AdminSistemas");
-
-                    if (!esAdministrador)
-                    {
-                        throw new AuthException(
-                            AuthErrorCodes.AccesoDenegado,
-                            "No posee autorización para crear funcionarios.",
-                            403);
-                    }
+                    // Reconocer un posible commit anterior durante un reintento de la estrategia SQL.
+                    var registrado = await userManager.FindByIdAsync(nuevoId.ToString());
+                    if (registrado != null)
+                        return OperacionResultadoDto.Exito("Funcionario registrado correctamente.", nuevoId);
 
                     // 1. Validar rol inicial.
 
@@ -215,25 +163,12 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     // 2. Validar departamento.
 
-                    Departamento? departamento = null;
-
-                    if (request.DepartamentoId.HasValue &&
-                        request.DepartamentoId != Guid.Empty)
-                    {
-                        departamento =
-                            await context.Departamentos
-                                .FirstOrDefaultAsync(
-                                    x => x.Id ==
-                                        request.DepartamentoId.Value,
-                                    ct);
-
-                        if (departamento == null ||
-                            !departamento.EstadoActivo)
-                        {
-                            return OperacionResultadoDto.Fallo(
-                                "El departamento no existe o está inactivo.");
-                        }
-                    }
+                    if (!request.DepartamentoId.HasValue || request.DepartamentoId == Guid.Empty)
+                        return OperacionResultadoDto.Fallo("El departamento es obligatorio.");
+                    var departamento = await context.Departamentos.FirstOrDefaultAsync(
+                        d => d.Id == request.DepartamentoId.Value && d.EstadoActivo, ct);
+                    if (departamento == null)
+                        return OperacionResultadoDto.Fallo("El departamento no existe o está inactivo.");
 
                     // 3. Preparar funcionario.
 
@@ -242,7 +177,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     var nuevoUsuario = new Usuario
                     {
-                        Id = Guid.NewGuid(),
+                        Id = nuevoId,
 
                         UserName = identificacion,
 
@@ -253,6 +188,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                         Apellidos = request.Apellidos.Trim(),
 
                         Email = request.Email.Trim(),
+
+                        EmailConfirmed = false,
 
                         DepartamentoId = departamento?.Id,
 
@@ -267,8 +204,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     var resultado = await userManager
                         .CreateAsync(
-                            nuevoUsuario,
-                            request.Password);
+                            nuevoUsuario);
 
                     if (!resultado.Succeeded)
                     {
@@ -277,34 +213,12 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                         var mensaje = error?.Code switch
                         {
-                            "DuplicateUserName" =>
-                                "La identificación ya está registrada.",
-
-                            "DuplicateEmail" =>
-                                "El correo electrónico ya está registrado.",
-
-                            "PasswordTooShort" =>
-                                "La contraseña debe tener al menos 8 caracteres.",
-
-                            "PasswordRequiresNonAlphanumeric" =>
-                                "La contraseña debe contener un carácter especial.",
-
-                            "PasswordRequiresDigit" =>
-                                "La contraseña debe contener un número.",
-
-                            "PasswordRequiresUpper" =>
-                                "La contraseña debe contener una mayúscula.",
-
-                            "PasswordRequiresLower" =>
-                                "La contraseña debe contener una minúscula.",
-
+                            "DuplicateUserName" => "La identificación ya está registrada.",
+                            "DuplicateEmail" => "El correo electrónico ya está registrado.",
+                            "InvalidEmail" => "El correo electrónico no es válido.",
                             _ => "No se pudo registrar al funcionario."
                         };
-
-                        // Lanzar excepción para evitar confirmar
-                        // cualquier cambio parcial.
-
-                        throw new ValidationException(mensaje);
+                        throw new AuthException("REGISTRO_FUNCIONARIO_INVALIDO", mensaje, 400);
                     }
 
                     // 5. Asignar el rol dentro de la misma transacción.
@@ -327,6 +241,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                         nuevoUsuario.Id);
                 },
                 cancellationToken);
+
+            if (!registro.Exitoso) return registro;
+            // La cuenta ya está confirmada en SQL. Un fallo SMTP no debe revertir ni aparentar que falló el registro.
+            try
+            {
+                await _mediator.Send(new SolicitarActivacionUsuarioCommand(nuevoId), cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                return OperacionResultadoDto.Exito("Funcionario registrado. No se pudo confirmar la solicitud de activación; puede reenviarla desde el listado.", nuevoId);
+            }
+            return OperacionResultadoDto.Exito("Funcionario registrado. Se procesó la solicitud de activación; si procede, recibirá un código en su correo.", nuevoId);
         }
     }
 }

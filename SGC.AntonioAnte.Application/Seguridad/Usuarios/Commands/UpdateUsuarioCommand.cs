@@ -1,4 +1,5 @@
-﻿using FluentValidation;
+using FluentValidation;
+using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -67,7 +68,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 .MaximumLength(256);
 
             RuleFor(x => x.DepartamentoId)
-                .NotEmpty()
+                .Must(x => x.HasValue && x.Value != Guid.Empty)
                 .WithMessage(
                     "El departamento es obligatorio.");
         }
@@ -124,6 +125,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 request.Id,
                 async (context, userManager, ct) =>
                 {
+                    await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
+
                     // =====================================
                     // 1. CONSULTAR FUNCIONARIO
                     // =====================================
@@ -424,16 +427,13 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
             switch (error?.Code)
             {
                 case "DuplicateUserName":
-                    throw new ValidationException(
-                        "La identificación ya se encuentra registrada.");
+                    throw new AuthException("DATOS_FUNCIONARIO_INVALIDOS", "La identificación ya se encuentra registrada.", 400);
 
                 case "DuplicateEmail":
-                    throw new ValidationException(
-                        "El correo electrónico ya se encuentra registrado.");
+                    throw new AuthException("DATOS_FUNCIONARIO_INVALIDOS", "El correo electrónico ya se encuentra registrado.", 400);
 
                 case "InvalidEmail":
-                    throw new ValidationException(
-                        "El correo electrónico no es válido.");
+                    throw new AuthException("DATOS_FUNCIONARIO_INVALIDOS", "El correo electrónico no es válido.", 400);
 
                 case "ConcurrencyFailure":
                     throw new AuthException(

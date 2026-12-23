@@ -9,6 +9,7 @@
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles
 
+@inject AuthenticationStateProvider AuthStateProvider
 @inject IUsuarioService UsuarioService
 @inject IDepartamentoService DepartamentoService
 @inject IRoleService RoleService
@@ -110,7 +111,11 @@
                             </td>
                         </tr>
                     }
-                    else if (resultadoPaginado == null || !resultadoPaginado.Items.Any())
+                    else if (resultadoPaginado == null)
+                    {
+                        <tr><td colspan="7" class="text-center py-5 text-danger">No se pudo consultar la nómina. Compruebe la conexión y vuelva a intentar.</td></tr>
+                    }
+                    else if (!resultadoPaginado.Items.Any())
                     {
                         <tr>
                             <td colspan="7" class="text-center py-5 text-muted">
@@ -136,7 +141,12 @@
                                     </div>
                                 </td>
                                 <td class="py-3 font-monospace fw-semibold text-secondary">@funcionario.Identificacion</td>
-                                <td class="py-3"><a href="mailto:@funcionario.Email" class="text-decoration-none">@funcionario.Email</a></td>
+                                <td class="py-3">
+                                    <a href="mailto:@funcionario.Email" class="text-decoration-none">@funcionario.Email</a>
+                                    <div class="small @(funcionario.EmailConfirmed ? "text-success" : "text-warning")">
+                                        @(funcionario.EmailConfirmed ? "Correo verificado" : "Correo por verificar")
+                                    </div>
+                                </td>
                                 <td class="py-3">
                                     <span class="badge badge-dep text-dark">@funcionario.NombreDepartamento</span>
                                 </td>
@@ -154,7 +164,11 @@
                                     }
                                 </td>
                                 <td class="py-3 text-center">
-                                    @if (funcionario.EstadoActivo)
+                                    @if (funcionario.EstadoActivo && !funcionario.TienePassword)
+                                    {
+                                        <span class="badge bg-warning-subtle text-warning-emphasis border rounded-pill">Pendiente de activación</span>
+                                    }
+                                    else if (funcionario.EstadoActivo)
                                     {
                                         <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2.5 py-1">
                                             <i class="bi bi-check-circle-fill me-1"></i> Activo
@@ -169,14 +183,20 @@
                                 </td>
                                 <td class="text-end pe-4 py-3">
                                     <div class="d-inline-flex gap-1">
-                                        <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" @onclick="() => AbrirModalEditar(funcionario)">
+                                        <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalEditar(funcionario)">
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
+                                        <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
                                             <i class="bi bi-shield-lock"></i>
                                         </button>
+                                        @if (funcionario.EstadoActivo && !funcionario.TienePassword && !EsProtegido(funcionario))
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Reenviar activación" disabled="@enviandoActivacion" @onclick="() => ReenviarActivacion(funcionario)">
+                                                <i class="bi bi-envelope-paper"></i>
+                                            </button>
+                                        }
                                         <AuthorizeView Roles="SuperAdmin" Context="authRecuperacion">
-                                            @if (funcionario.EstadoActivo &&
+                                            @if (funcionario.EstadoActivo && funcionario.TienePassword && funcionario.EmailConfirmed &&
                                                  !string.IsNullOrWhiteSpace(funcionario.Email) &&
                                                  !(funcionario.Roles?.Any(rol =>
                                                      string.Equals(rol, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
@@ -192,13 +212,13 @@
                                         </AuthorizeView>
                                         @if (funcionario.EstadoActivo)
                                         {
-                                            <button class="btn btn-sm btn-outline-danger rounded-2 btn-action" title="Desactivar Funcionario (Soft Delete)" @onclick="() => SolicitarCambioEstado(funcionario)">
+                                            <button class="btn btn-sm btn-outline-danger rounded-2 btn-action" title="Desactivar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
                                                 <i class="bi bi-person-x-fill"></i>
                                             </button>
                                         }
                                         else
                                         {
-                                            <button class="btn btn-sm btn-outline-success rounded-2 btn-action" title="Restaurar Funcionario" @onclick="() => SolicitarCambioEstado(funcionario)">
+                                            <button class="btn btn-sm btn-outline-success rounded-2 btn-action" title="Habilitar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
                                                 <i class="bi bi-person-check-fill"></i>
                                             </button>
                                         }
@@ -328,7 +348,7 @@
                                         <option value="">-- Seleccionar --</option>
                                         @if (listaRoles != null)
                                         {
-                                            @foreach (var rol in listaRoles)
+                                            @foreach (var rol in listaRoles.Where(r => !EsRolProtegido(r.Nombre)))
                                             {
                                                 <option value="@rol.Nombre">@rol.Nombre</option>
                                             }
@@ -339,13 +359,9 @@
                                 </div>
                             </div>
                             <div class="col-12">
-                                <div class="form-floating position-relative">
-                                    <InputText type="@(verPassword ? "text" : "password")" id="txtPassword" class="form-control" placeholder="Password" @bind-Value="modeloCreacion.Password" disabled="@procesandoModalCrear" />
-                                    <label for="txtPassword">Contraseña Inicial Temporal</label>
-                                    <button type="button" class="btn btn-link position-absolute end-0 top-0 mt-2 me-2 text-muted z-3 text-decoration-none" @onclick="ToggleVerPassword" tabindex="-1" style="box-shadow: none;">
-                                        <i class="bi @(verPassword ? "bi-eye-slash-fill" : "bi-eye-fill")"></i>
-                                    </button>
-                                    <ValidationMessage For="@(() => modeloCreacion.Password)" class="text-danger small mt-1" />
+                                <div class="alert alert-info small mb-0">
+                                    <i class="bi bi-envelope-check me-2"></i>
+                                    El funcionario recibirá una solicitud de activación si procede. Podrá validar el correo y crear su propia contraseña desde el acceso de recuperación del sistema.
                                 </div>
                             </div>
                         </div>
@@ -505,7 +521,7 @@
                         </div>
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" />
+                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!puedeEditarCorreo || procesandoModalEditar)" />
                             <label for="txtEditEmail">Correo Institucional</label>
                             <ValidationMessage For="@(() => modeloEdicion.Email)" class="text-danger small mt-1" />
                         </div>
@@ -515,7 +531,7 @@
                                 <option value="">-- Seleccionar --</option>
                                 @if (listaDepartamentos != null)
                                 {
-                                    @foreach (var dep in listaDepartamentos.Where(d => d.EstadoActivo))
+                                    @foreach (var dep in listaDepartamentos.Where(d => d.EstadoActivo || d.Id == modeloEdicion.DepartamentoId))
                                     {
                                         <option value="@dep.Id">@dep.Nombre</option>
                                     }
@@ -710,11 +726,13 @@
     private CancellationTokenSource? toastCts;
 
     // Estado Modales
+    private bool enviandoActivacion;
+    private bool procesandoEstado;
+    private bool puedeEditarCorreo;
     private bool mostrarModalCrear = false;
     private bool procesandoModalCrear = false;
     private string modalCrearErrorMensaje = string.Empty;
     private CreateUsuarioDto modeloCreacion = new();
-    private bool verPassword = false;
 
     private bool mostrarModalPermisos = false;
     private bool guardandoPermisos = false;
@@ -731,6 +749,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        puedeEditarCorreo = (await AuthStateProvider.GetAuthenticationStateAsync()).User.IsInRole("SuperAdmin");
         listaDepartamentos = await DepartamentoService.ObtenerTodosAsync();
         listaRoles = await RoleService.ObtenerTodosLosRolesAsync();
         await CargarNominaUsuariosPaginada();
@@ -753,6 +772,8 @@
             paginaActual,
             registrosPorPagina);
 
+        if (resultadoPaginado != null)
+            paginaActual = Math.Clamp(paginaActual, 1, Math.Max(1, resultadoPaginado.TotalPaginas));
         cargando = false;
     }
 
@@ -803,20 +824,19 @@
     }
 
     // --- MÉTODOS CREACIÓN FUNCIONARIO ---
-    private void ToggleVerPassword() => verPassword = !verPassword;
 
     private void AbrirModalCrear()
     {
         modeloCreacion = new CreateUsuarioDto();
         modalCrearErrorMensaje = string.Empty;
-        verPassword = false;
         mostrarModalCrear = true;
     }
 
-    private void CerrarModalCrear() => mostrarModalCrear = false;
+    private void CerrarModalCrear() { if (!procesandoModalCrear) mostrarModalCrear = false; }
 
     private async Task GuardarNuevoFuncionario()
     {
+        if (procesandoModalCrear) return;
         procesandoModalCrear = true;
         modalCrearErrorMensaje = string.Empty;
 
@@ -826,18 +846,19 @@
 
             if (resultado.Exitoso)
             {
-                CerrarModalCrear();
+                mostrarModalCrear = false;
+                modeloCreacion = new();
                 await CargarNominaUsuariosPaginada();
-                await MostrarToast("Funcionario registrado correctamente.", true);
+                await MostrarToast(resultado.Mensaje ?? "Funcionario registrado correctamente.", true);
             }
             else
             {
                 modalCrearErrorMensaje = resultado.Mensaje ?? "No se pudo registrar el funcionario.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            modalCrearErrorMensaje = $"Error al procesar la solicitud: {ex.Message}";
+            modalCrearErrorMensaje = "No se pudo confirmar la operación. Consulte el listado antes de repetirla.";
         }
         finally
         {
@@ -927,12 +948,15 @@
 
     private async Task ConfirmarCambioEstado()
     {
-        if (usuarioAEstadoCambiar == null) return;
+        if (usuarioAEstadoCambiar == null || procesandoEstado) return;
 
         var user = usuarioAEstadoCambiar;
         usuarioAEstadoCambiar = null;
 
-        var resultado = await UsuarioService.CambiarEstadoFuncionarioAsync(user.Id);
+        procesandoEstado = true;
+        try
+        {
+        var resultado = await UsuarioService.CambiarEstadoFuncionarioAsync(user.Id, !user.EstadoActivo);
 
         if (resultado.Exitoso)
         {
@@ -943,6 +967,22 @@
         {
             await MostrarToast(resultado.Mensaje ?? "No se pudo cambiar el estado del funcionario.", false);
         }
+        }
+        finally { procesandoEstado = false; }
+    }
+
+    private static bool EsRolProtegido(string? rol) => string.Equals(rol, "SuperAdmin", StringComparison.OrdinalIgnoreCase) || string.Equals(rol, "AdminSistemas", StringComparison.OrdinalIgnoreCase);
+    private static bool EsProtegido(UsuarioResponseDto u) => u.Roles?.Any(EsRolProtegido) == true;
+    private async Task ReenviarActivacion(UsuarioResponseDto u)
+    {
+        if (enviandoActivacion || !u.EstadoActivo || u.TienePassword || EsProtegido(u)) return;
+        enviandoActivacion = true;
+        try
+        {
+            var res = await UsuarioService.SolicitarActivacionAsync(u.Id);
+            await MostrarToast(res.Mensaje ?? "Solicitud procesada.", res.Exitoso);
+        }
+        finally { enviandoActivacion = false; }
     }
 
     // --- MÉTODOS EDICIÓN FUNCIONARIO ---
@@ -961,6 +1001,7 @@
 
     private void CerrarModalEditar()
     {
+        if (procesandoModalEditar) return;
         usuarioEditando = null;
         modalEditarErrorMensaje = string.Empty;
         modeloEdicion = new UpdateUsuarioDto();
@@ -968,25 +1009,25 @@
 
     private async Task GuardarEdicion()
     {
-        if (usuarioEditando == null) return;
+        if (usuarioEditando == null || procesandoModalEditar) return;
 
         procesandoModalEditar = true;
         modalEditarErrorMensaje = string.Empty;
 
-        var resultado = await UsuarioService.ActualizarFuncionarioAsync(usuarioEditando.Id, modeloEdicion);
-
-        if (resultado.Exitoso)
+        try
         {
-            CerrarModalEditar();
-            await CargarNominaUsuariosPaginada();
-            await MostrarToast("Datos del funcionario actualizados correctamente.", true);
+            var resultado = await UsuarioService.ActualizarFuncionarioAsync(usuarioEditando.Id, modeloEdicion);
+            if (resultado.Exitoso)
+            {
+                usuarioEditando = null;
+                modeloEdicion = new UpdateUsuarioDto();
+                await CargarNominaUsuariosPaginada();
+                await MostrarToast(resultado.Mensaje ?? "Datos del funcionario actualizados correctamente.", true);
+            }
+            else modalEditarErrorMensaje = resultado.Mensaje ?? "No se pudo actualizar la información.";
         }
-        else
-        {
-            modalEditarErrorMensaje = resultado.Mensaje ?? "No se pudo actualizar la información.";
-        }
-
-        procesandoModalEditar = false;
+        catch (Exception) { modalEditarErrorMensaje = "No se pudo confirmar la actualización. Consulte el listado antes de repetirla."; }
+        finally { procesandoModalEditar = false; }
     }
 
     // --- UTILIDADES ---

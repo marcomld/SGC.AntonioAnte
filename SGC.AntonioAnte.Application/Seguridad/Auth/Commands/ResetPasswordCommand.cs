@@ -1,4 +1,4 @@
-﻿using FluentValidation;
+using FluentValidation;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -299,9 +299,26 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         });
 
                     // =====================================
-                    // 11. RESTABLECER CONTRASEÑA
+                    // 11. ESTABLECER O RESTABLECER CONTRASEÑA
                     // =====================================
 
+                    var primeraPassword = string.IsNullOrEmpty(usuario.PasswordHash);
+                    var correoPendiente = !usuario.EmailConfirmed;
+                    // La autorización OTP fue comprobada contra este usuario, correo y SecurityStamp.
+                    // La confirmación se guarda únicamente si también se establece la contraseña.
+                    usuario.EmailConfirmed = true;
+                    if (correoPendiente || primeraPassword)
+                    {
+                        context.Auditorias.Add(new Auditoria
+                        {
+                            UsuarioId = usuario.Id,
+                            Accion = primeraPassword ? "ACTIVAR_CREDENCIALES" : "VERIFICAR_CORREO",
+                            Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
+                            DatosAdicionales = "Correo verificado mediante OTP y contraseña establecida correctamente.",
+                            DireccionIp = _currentUserService.IpAddress,
+                            Navegador = _currentUserService.UserAgent, FechaCreacion = ahora
+                        });
+                    }
                     var resultado =
                         await userManager.ResetPasswordAsync(
                             usuario,
@@ -352,33 +369,33 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         409);
 
                 case "PasswordTooShort":
-                    throw new ValidationException(
-                        "La contraseña debe tener al menos 8 caracteres.");
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
+                        "La contraseña debe tener al menos 8 caracteres.", 400);
 
                 case "PasswordRequiresNonAlphanumeric":
-                    throw new ValidationException(
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
                         "La contraseña debe contener " +
-                        "un carácter especial.");
+                        "un carácter especial.", 400);
 
                 case "PasswordRequiresDigit":
-                    throw new ValidationException(
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
                         "La contraseña debe contener " +
-                        "al menos un número.");
+                        "al menos un número.", 400);
 
                 case "PasswordRequiresUpper":
-                    throw new ValidationException(
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
                         "La contraseña debe contener " +
-                        "una letra mayúscula.");
+                        "una letra mayúscula.", 400);
 
                 case "PasswordRequiresLower":
-                    throw new ValidationException(
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
                         "La contraseña debe contener " +
-                        "una letra minúscula.");
+                        "una letra minúscula.", 400);
 
                 case "PasswordRequiresUniqueChars":
-                    throw new ValidationException(
+                    throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
                         "La contraseña debe contener " +
-                        "más caracteres distintos.");
+                        "más caracteres distintos.", 400);
 
                 default:
                     throw new InvalidOperationException(

@@ -31,6 +31,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         public Guid? UsuarioEsperadoId { get; init; }
 
         public string? SecurityStampEsperado { get; init; }
+
+        public bool InvitacionInicial { get; init; }
     }
 
     // =====================================================
@@ -123,7 +125,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 return true;
             }
 
-            if (!esAdministrativa && request.SecurityStampEsperado != null)
+            if (!esAdministrativa && (request.SecurityStampEsperado != null || request.InvitacionInicial))
                 return true;
 
             // =============================================
@@ -212,7 +214,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                                 sesionActor.FechaExpiracion <= ahora ||
                                 !string.Equals(sesionActor.SecurityStamp,
                                     actor.SecurityStamp, StringComparison.Ordinal) ||
-                                !await userManager.IsInRoleAsync(actor, "SuperAdmin") ||
+                                (!await userManager.IsInRoleAsync(actor, "SuperAdmin") &&
+                                 (!request.InvitacionInicial || !await userManager.IsInRoleAsync(actor, "AdminSistemas"))) ||
                                 await userManager.IsLockedOutAsync(actor))
                             {
                                 return null;
@@ -306,7 +309,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                             AuditActions
                                 .SolicitarRecuperacionPassword,
                             (esAdministrativa
-                                ? "Recuperación administrativa. "
+                                ? (request.InvitacionInicial ? "Activación inicial administrativa. " : "Recuperación administrativa. ")
                                 : string.Empty) +
                             "Desafío OTP generado y almacenado. " +
                             "Pendiente de envío.");
@@ -438,12 +441,15 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         {
             if (usuario.Id != request.UsuarioEsperadoId ||
                 !usuario.EstadoActivo ||
-                !usuario.EmailConfirmed ||
+                (!request.InvitacionInicial && !usuario.EmailConfirmed) ||
                 string.IsNullOrWhiteSpace(usuario.Email) ||
                 string.IsNullOrWhiteSpace(request.SecurityStampEsperado))
             {
                 return false;
             }
+
+            if (request.InvitacionInicial && await userManager.HasPasswordAsync(usuario))
+                return false;
 
             var stamp = await userManager.GetSecurityStampAsync(usuario);
 
@@ -565,9 +571,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                     </p>
 
                     <p>
-                        Hemos recibido una solicitud para
-                        restablecer la contraseña de su
-                        cuenta institucional.
+                        Hemos recibido una solicitud para establecer o
+                        restablecer la contraseña de su cuenta institucional.
+                        Si es su primer acceso, utilice la opción de activación
+                        o recuperación del sistema para validar este código.
                     </p>
 
                     <div style='text-align:center;
