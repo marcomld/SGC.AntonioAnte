@@ -128,7 +128,9 @@
                     {
                         @foreach (var funcionario in resultadoPaginado.Items)
                         {
-                            <tr class="funcionario-row @(funcionario.EstadoActivo ? "" : "table-light opacity-75")">
+                            var bloqueoCorreo = MotivoCorreo(funcionario);
+                            var accionCorreo = funcionario.TienePassword ? "Verificar correo" : "Reenviar activación";
+                            <tr @key="funcionario.Id" class="funcionario-row @(funcionario.EstadoActivo ? "" : "table-light opacity-75")">
                                 <td class="ps-4 py-3">
                                     <div class="d-flex align-items-center gap-3">
                                         <div class="avatar-table">
@@ -143,8 +145,27 @@
                                 <td class="py-3 font-monospace fw-semibold text-secondary">@funcionario.Identificacion</td>
                                 <td class="py-3">
                                     <a href="mailto:@funcionario.Email" class="text-decoration-none">@funcionario.Email</a>
-                                    <div class="small @(funcionario.EmailConfirmed ? "text-success" : "text-warning")">
-                                        @(funcionario.EmailConfirmed ? "Correo verificado" : "Correo por verificar")
+                                    <div class="sgc-correo-accion">
+                                        @if (funcionario.EmailConfirmed)
+                                        {
+                                            <span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Correo verificado</span>
+                                        }
+                                        @if (!funcionario.TienePassword || !funcionario.EmailConfirmed)
+                                        {
+                                            @if (bloqueoCorreo == null)
+                                            {
+                                                <button type="button" class="sgc-enviar" disabled="@enviandoCorreo"
+                                                        @onclick="() => AbrirSolicitud(funcionario)" aria-haspopup="dialog">
+                                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>@accionCorreo
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted" title="@bloqueoCorreo">
+                                                    <i class="bi bi-lock me-1" aria-hidden="true"></i>@bloqueoCorreo
+                                                </span>
+                                            }
+                                        }
                                     </div>
                                 </td>
                                 <td class="py-3">
@@ -189,26 +210,34 @@
                                         <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
                                             <i class="bi bi-shield-lock"></i>
                                         </button>
-                                        @if (funcionario.EstadoActivo && !funcionario.TienePassword && !EsProtegido(funcionario))
-                                        {
-                                            <button type="button" class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Reenviar activación" disabled="@enviandoActivacion" @onclick="() => ReenviarActivacion(funcionario)">
-                                                <i class="bi bi-envelope-paper"></i>
-                                            </button>
-                                        }
                                         <AuthorizeView Roles="SuperAdmin" Context="authRecuperacion">
-                                            @if (funcionario.EstadoActivo && funcionario.TienePassword && funcionario.EmailConfirmed &&
-                                                 !string.IsNullOrWhiteSpace(funcionario.Email) &&
-                                                 !(funcionario.Roles?.Any(rol =>
-                                                     string.Equals(rol, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-                                                     string.Equals(rol, "AdminSistemas", StringComparison.OrdinalIgnoreCase)) ?? false))
-                                            {
-                                                <a class="btn btn-sm btn-outline-primary rounded-2 btn-action"
-                                                   href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"
-                                                   title="Solicitar recuperación de contraseña (requiere correo verificado)"
-                                                   aria-label="Solicitar recuperación de contraseña">
-                                                    <i class="bi bi-key-fill" aria-hidden="true"></i>
-                                                </a>
-                                            }
+                                            <Authorized>
+                                                @if (MotivoRecuperacion(funcionario) is string motivo)
+                                                {
+                                                    <span class="sgc-motivo" tabindex="0" title="@motivo" aria-label="@($"Recuperación no disponible. {motivo}")">
+                                                        <button type="button" class="btn btn-sm btn-outline-secondary rounded-2 btn-action text-nowrap" disabled>
+                                                            <i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar
+                                                        </button>
+                                                        <span class="sgc-explicacion" aria-hidden="true">@motivo</span>
+                                                    </span>
+                                                }
+                                                else
+                                                {
+                                                    <a class="btn btn-sm btn-outline-primary rounded-2 btn-action text-nowrap"
+                                                       href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"
+                                                       title="Recuperación administrativa de contraseña">
+                                                        <i class="bi bi-key-fill me-1" aria-hidden="true"></i>Recuperar
+                                                    </a>
+                                                }
+                                            </Authorized>
+                                            <NotAuthorized>
+                                                <span class="sgc-motivo" tabindex="0" title="Solo SuperAdmin puede solicitar la recuperación." aria-label="Recuperación exclusiva de SuperAdmin">
+                                                    <button type="button" disabled class="btn btn-sm btn-outline-secondary rounded-2 btn-action text-nowrap">
+                                                        <i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar
+                                                    </button>
+                                                    <span class="sgc-explicacion" aria-hidden="true">Solo disponible para SuperAdmin.</span>
+                                                </span>
+                                            </NotAuthorized>
                                         </AuthorizeView>
                                         @if (funcionario.EstadoActivo)
                                         {
@@ -600,7 +629,59 @@
     </div>
 }
 
+@if (destinatario is { } persona)
+{
+    <div class="modal show d-block backdrop-blur" tabindex="-1" role="dialog" aria-modal="true"
+         aria-labelledby="titulo-envio" @onkeydown="TeclaDialogo" style="z-index:1080;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow-lg">
+                <div class="modal-header border-0 px-4 pt-4 pb-2">
+                    <h2 id="titulo-envio" class="h5 fw-bold mb-0">
+                        <i class="bi bi-envelope text-primary me-2"></i>@(persona.TienePassword ? "Verificar correo" : "Reenviar activación")
+                    </h2>
+                    <button type="button" class="btn-close" aria-label="Cerrar" @onclick="CerrarSolicitud" disabled="@enviandoCorreo"></button>
+                </div>
+                <div class="modal-body px-4">
+                    <strong>@persona.Nombres @persona.Apellidos</strong>
+                    <div class="text-primary text-break mb-3">@persona.Email</div>
+                    @if (persona.TienePassword)
+                    {
+                        <p class="small mb-0">El funcionario debe iniciar sesión y abrir <strong>Verificar mi correo</strong> en el menú de su nombre para ingresar el código. Su contraseña seguirá siendo la misma.</p>
+                    }
+                    else
+                    {
+                        <p class="small mb-0">El funcionario debe abrir <strong>Activar cuenta / recuperar contraseña</strong> desde el inicio de sesión y usar el código más reciente para establecer su primera contraseña.</p>
+                    }
+                    @if (!string.IsNullOrEmpty(mensajeEnvio))
+                    {
+                        <div class="alert @(solicitudAceptada ? "alert-success" : "alert-warning") small mt-3 mb-0" role="status">@mensajeEnvio</div>
+                    }
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4 pt-1">
+                    <button type="button" class="btn btn-light" disabled="@enviandoCorreo" @onclick="CerrarSolicitud" @ref="cerrarEnvio">
+                        @(solicitudAceptada ? "Cerrar" : "Cancelar")
+                    </button>
+                    @if (!solicitudAceptada)
+                    {
+                        <button type="button" class="btn btn-primary" disabled="@enviandoCorreo" @onclick="EnviarCodigo">
+                            @(enviandoCorreo ? "Enviando…" : "Enviar código")
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 <style>
+    .sgc-correo-accion { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; font-size:.8rem; margin-top:.15rem; }
+    .sgc-enviar { display:inline-flex; align-items:center; padding:.15rem .5rem; border-radius:.4rem; background:#fff8e6; border:1px solid #efcf87; color:#844500; font-weight:600; }
+    .sgc-enviar:hover { background:#ffedbc; }
+    .sgc-enviar:focus-visible,.sgc-motivo:focus-visible { outline:2px solid #2563eb; outline-offset:2px; }
+    .sgc-motivo { position:relative; display:inline-flex; cursor:help; }
+    .sgc-motivo button:disabled { pointer-events:none; opacity:.8; }
+    .sgc-explicacion { display:none; position:absolute; right:calc(100% + 6px); top:50%; transform:translateY(-50%); width:13rem; background:#16253c; color:#fff; text-align:left; font-size:.78rem; padding:.5rem .65rem; border-radius:.5rem; z-index:4; white-space:normal; line-height:1.3; }
+    .sgc-motivo:hover .sgc-explicacion,.sgc-motivo:focus .sgc-explicacion { display:block; }
     .backdrop-blur {
         background-color: rgba(15, 23, 42, 0.6);
         backdrop-filter: blur(4px);
@@ -726,7 +807,10 @@
     private CancellationTokenSource? toastCts;
 
     // Estado Modales
-    private bool enviandoActivacion;
+    private UsuarioResponseDto? destinatario;
+    private bool enviandoCorreo, solicitudAceptada, enfocarDialogo;
+    private string mensajeEnvio = string.Empty;
+    private ElementReference cerrarEnvio;
     private bool procesandoEstado;
     private bool puedeEditarCorreo;
     private bool mostrarModalCrear = false;
@@ -973,16 +1057,69 @@
 
     private static bool EsRolProtegido(string? rol) => string.Equals(rol, "SuperAdmin", StringComparison.OrdinalIgnoreCase) || string.Equals(rol, "AdminSistemas", StringComparison.OrdinalIgnoreCase);
     private static bool EsProtegido(UsuarioResponseDto u) => u.Roles?.Any(EsRolProtegido) == true;
-    private async Task ReenviarActivacion(UsuarioResponseDto u)
+    private static string? MotivoCorreo(UsuarioResponseDto u)
     {
-        if (enviandoActivacion || !u.EstadoActivo || u.TienePassword || EsProtegido(u)) return;
-        enviandoActivacion = true;
+        if (!u.EstadoActivo) return "Cuenta inactiva";
+        if (EsProtegido(u)) return "Verificación desde el perfil";
+        if (string.IsNullOrWhiteSpace(u.Email)) return "Falta el correo";
+        return null;
+    }
+
+    private static string? MotivoRecuperacion(UsuarioResponseDto u)
+    {
+        if (EsProtegido(u)) return "Cuenta protegida. Use la recuperación personal.";
+        if (!u.EstadoActivo) return "Primero habilite la cuenta.";
+        if (!u.TienePassword) return "Falta la activación inicial.";
+        if (!u.EmailConfirmed || string.IsNullOrWhiteSpace(u.Email)) return "Se requiere un correo verificado.";
+        return null;
+    }
+
+    private void AbrirSolicitud(UsuarioResponseDto u)
+    {
+        if (enviandoCorreo || MotivoCorreo(u) != null || (u.EmailConfirmed && u.TienePassword)) return;
+        destinatario = u;
+        mensajeEnvio = string.Empty;
+        solicitudAceptada = false;
+        enfocarDialogo = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!enfocarDialogo || destinatario == null) return;
+        enfocarDialogo = false;
+        await cerrarEnvio.FocusAsync();
+    }
+
+    private void TeclaDialogo(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CerrarSolicitud();
+    }
+
+    private void CerrarSolicitud()
+    {
+        if (!enviandoCorreo) destinatario = null;
+    }
+
+    private async Task EnviarCodigo()
+    {
+        var u = destinatario;
+        if (u == null || enviandoCorreo || solicitudAceptada || MotivoCorreo(u) != null) return;
+        enviandoCorreo = true;
+        mensajeEnvio = string.Empty;
         try
         {
-            var res = await UsuarioService.SolicitarActivacionAsync(u.Id);
-            await MostrarToast(res.Mensaje ?? "Solicitud procesada.", res.Exitoso);
+            var resultado = u.TienePassword
+                ? await UsuarioService.SolicitarVerificacionCorreoAsync(u.Id)
+                : await UsuarioService.SolicitarActivacionAsync(u.Id);
+            solicitudAceptada = resultado.Exitoso;
+            mensajeEnvio = resultado.Mensaje;
+            if (solicitudAceptada)
+            {
+                mensajeEnvio += " Cuando el funcionario termine, pulse Refrescar en el listado.";
+                enfocarDialogo = true;
+            }
         }
-        finally { enviandoActivacion = false; }
+        finally { enviandoCorreo = false; }
     }
 
     // --- MÉTODOS EDICIÓN FUNCIONARIO ---

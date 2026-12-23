@@ -1,0 +1,94 @@
+@page "/seguridad/verificar-correo"
+@using Microsoft.AspNetCore.Authorization
+@using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
+@attribute [Authorize]
+@inject IUsuarioService Usuarios
+
+<PageTitle>Verificar mi correo | SGC Antonio Ante</PageTitle>
+<div class="sgc-verificacion mx-auto py-4">
+    <div class="card rounded-4 border-0 shadow-sm overflow-hidden">
+        <div class="sgc-barra"></div>
+        <div class="card-body p-4 p-md-5">
+            <h1 class="h4 fw-bold"><i class="bi bi-envelope-check text-primary me-2"></i>Verificar mi correo</h1>
+            @if (cargando)
+            {
+                <p role="status">Consultando su cuenta…</p>
+            }
+            else if (cuenta == null)
+            {
+                <p class="alert alert-warning" role="alert">No se pudo consultar el correo.</p>
+                <button class="btn btn-outline-primary" @onclick="Cargar">Volver a intentar</button>
+            }
+            else if (string.IsNullOrWhiteSpace(cuenta.Email))
+            {
+                <p class="alert alert-warning">Solicite a Sistemas el registro de su correo institucional.</p>
+            }
+            else
+            {
+                <p class="text-break fw-semibold text-primary">@cuenta.Email</p>
+                @if (cuenta.EmailConfirmed)
+                {
+                    <p class="alert alert-success" role="status"><i class="bi bi-check-circle me-2"></i>Correo verificado. Su contraseña sigue siendo la misma.</p>
+                }
+                else
+                {
+                    <p class="small text-secondary">Use el código de verificación más reciente. Si ya recibió uno de Sistemas, escríbalo aquí. No lo comparta con nadie.</p>
+                    <EditForm Model="@modelo" OnValidSubmit="Confirmar">
+                        <DataAnnotationsValidator />
+                        <label for="codigoCorreo" class="form-label fw-semibold">Código de seis dígitos</label>
+                        <InputText id="codigoCorreo" class="form-control form-control-lg text-center" maxlength="6"
+                                   inputmode="numeric" autocomplete="one-time-code" @bind-Value="modelo.Codigo" disabled="@ocupado" />
+                        <ValidationMessage For="@(() => modelo.Codigo)" class="text-danger small" />
+                        @if (!string.IsNullOrWhiteSpace(mensaje))
+                        {
+                            <div class="alert @(exito ? "alert-success" : "alert-warning") mt-3 mb-0 small" role="status">@mensaje</div>
+                        }
+                        <button type="submit" class="btn btn-primary w-100 mt-3" disabled="@ocupado">@(ocupado ? "Procesando…" : "Confirmar mi correo")</button>
+                        <button type="button" class="btn btn-link w-100 mt-2" disabled="@ocupado" @onclick="Solicitar">Solicitar un código nuevo</button>
+                    </EditForm>
+                }
+            }
+            <a href="" class="d-block text-center text-muted small mt-3">Volver al inicio</a>
+        </div>
+    </div>
+</div>
+<style>
+    .sgc-verificacion { max-width: 510px; }
+    .sgc-verificacion .sgc-barra { height: 4px; background: linear-gradient(90deg, #2563eb, #7c3aed); }
+    .sgc-verificacion #codigoCorreo { font-variant-numeric: tabular-nums; letter-spacing: .4em; }
+</style>
+@code {
+    private EstadoCorreoDto? cuenta;
+    private VerificacionCorreoDto modelo = new();
+    private bool ocupado, exito, cargando;
+    private string mensaje = string.Empty;
+
+    protected override Task OnInitializedAsync() => Cargar();
+    private async Task Cargar()
+    {
+        cargando = true;
+        try { cuenta = await Usuarios.ConsultarMiCorreoAsync(); }
+        finally { cargando = false; }
+    }
+
+    private Task Solicitar() => Procesar(false);
+    private Task Confirmar() => Procesar(true);
+    private async Task Procesar(bool confirmar)
+    {
+        if (ocupado || cuenta == null || cuenta.EmailConfirmed) return;
+        ocupado = true;
+        mensaje = string.Empty;
+        try
+        {
+            var resultado = confirmar
+                ? await Usuarios.ConfirmarMiCorreoAsync(modelo)
+                : await Usuarios.SolicitarVerificacionPropiaAsync();
+            exito = resultado.Exitoso;
+            mensaje = exito && !confirmar ? "Revise su correo e ingrese el código recibido." : resultado.Mensaje;
+            if (exito && confirmar) cuenta.EmailConfirmed = true;
+            if (confirmar || exito) modelo = new();
+        }
+        finally { ocupado = false; }
+    }
+}

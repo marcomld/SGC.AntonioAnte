@@ -40,6 +40,14 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         public Task<OperacionResultadoDto> ActualizarFuncionarioAsync(Guid id, UpdateUsuarioDto dto) => EjecutarAsync(() => _http.PutAsJsonAsync($"{Ruta}/{id:D}", dto));
         public Task<OperacionResultadoDto> CambiarEstadoFuncionarioAsync(Guid id, bool estadoActivo) => EjecutarAsync(() => _http.PutAsJsonAsync($"{Ruta}/{id:D}/cambiar-estado", new CambiarEstadoUsuarioDto { EstadoActivo = estadoActivo }));
         public Task<OperacionResultadoDto> SolicitarActivacionAsync(Guid id) => EjecutarAsync(() => _http.PostAsync($"{Ruta}/{id:D}/activacion", null));
+        public Task<EstadoCorreoDto?> ConsultarMiCorreoAsync()
+            => ConsultarAsync<EstadoCorreoDto>($"{Ruta}/mi-correo");
+        public Task<OperacionResultadoDto> SolicitarVerificacionCorreoAsync(Guid id)
+            => EjecutarAsync(() => _http.PostAsync($"{Ruta}/{id:D}/verificacion-correo", null));
+        public Task<OperacionResultadoDto> SolicitarVerificacionPropiaAsync()
+            => EjecutarAsync(() => _http.PostAsync($"{Ruta}/mi-correo/solicitar", null));
+        public Task<OperacionResultadoDto> ConfirmarMiCorreoAsync(VerificacionCorreoDto dto)
+            => EjecutarAsync(() => _http.PostAsJsonAsync($"{Ruta}/mi-correo/confirmar", dto));
         private async Task<T?> ConsultarAsync<T>(string url) where T : class
         {
             try
