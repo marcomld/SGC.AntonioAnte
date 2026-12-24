@@ -13,6 +13,7 @@ using SGC.AntonioAnte.Infrastructure.Persistence.Seeders;
 using SGC.AntonioAnte.Shared.Constants;
 using SGC.AntonioAnte.Shared.DTOs.Common;
 using SGC.AntonioAnte.API.Infrastructure.BackgroundServices;
+using SGC.AntonioAnte.API.Infrastructure.Security.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -95,7 +96,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 
 // =====================================================
-// 4. AUTENTICACIÓN Y VALIDACIÓN DE SESIONES
+// 4. AUTENTICACIÓN, SESIONES Y AUTORIZACIÓN
 // =====================================================
 
 builder.Services.AddScoped<SessionValidationEvents>();
@@ -104,8 +105,12 @@ builder.Services.Configure<JwtBearerOptions>(
     JwtBearerDefaults.AuthenticationScheme,
     options =>
     {
-        options.EventsType = typeof(SessionValidationEvents);
+        options.EventsType =
+            typeof(SessionValidationEvents);
     });
+
+// Políticas de autorización granular del SGC.
+builder.Services.AddSgcAuthorization();
 
 // =====================================================
 // 5. MANEJO GLOBAL DE EXCEPCIONES

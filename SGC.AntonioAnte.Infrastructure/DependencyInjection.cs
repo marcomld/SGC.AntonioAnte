@@ -192,6 +192,10 @@ namespace SGC.AntonioAnte.Infrastructure
                 AdministracionAccesosService>();
 
             services.AddScoped<
+                IPermisosEfectivosService,
+                PermisosEfectivosService>();
+
+            services.AddScoped<
                 IDummyPasswordVerifier,
                 DummyPasswordVerifier>();
 
