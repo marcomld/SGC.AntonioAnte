@@ -1,6 +1,8 @@
 @page "/seguridad/usuarios"
 @attribute [Authorize(Policy = Permissions.Usuarios.Lectura, Roles = "AdminSistemas,SuperAdmin")]
 @using System.Threading
+@using Microsoft.AspNetCore.Components
+@implements IDisposable
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using SGC.AntonioAnte.Shared.Constants
@@ -17,6 +19,167 @@
 @inject IDepartamentoService DepartamentoService
 @inject IRoleService RoleService
 
+    @if (!string.IsNullOrEmpty(toastMensaje))
+    {
+        <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1090;">
+            <div class="toast show shadow-lg border-0 bg-white" role="alert">
+                <div class="toast-header @(toastEsExito ? "bg-success text-white" : "bg-danger text-white") border-0 py-2">
+                    <i class="bi @(toastEsExito ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill") me-2 fs-6"></i>
+                    <strong class="me-auto">@(toastEsExito ? "Éxito" : "Atención")</strong>
+                    <button type="button" class="btn-close btn-close-white" @onclick="OcultarToast"></button>
+                </div>
+                <div class="toast-body fw-medium text-dark py-3">
+                    @toastMensaje
+                </div>
+            </div>
+        </div>
+    }
+
+@if (IdPerfil.HasValue)
+{
+    <PageTitle>Perfil del funcionario | SGC Antonio Ante</PageTitle>
+    <div class="container-fluid py-4">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
+            <div>
+                <a href="seguridad/usuarios" class="text-decoration-none small"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>Volver a funcionarios</a>
+                <h1 class="h2 fw-bold mt-2 mb-1">Perfil del funcionario</h1>
+            </div>
+            <button type="button" class="btn btn-outline-secondary" disabled="@cargando" @onclick="CargarNominaUsuariosPaginada">
+                <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refrescar
+            </button>
+        </div>
+        @if (cargando)
+        {
+            <div role="status" class="text-muted py-4"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Cargando perfil...</div>
+        }
+        else if (perfilFuncionario is not { } funcionario)
+        {
+            <div class="alert alert-warning" role="alert">No se pudo consultar el funcionario. Puede que no exista, que no tenga acceso o que la conexión no esté disponible.</div>
+        }
+        else
+        {
+            <div class="row g-4">
+                <div class="col-12 col-xl-5">
+                    <section class="card border-0 shadow-sm rounded-4 h-100">
+                        <div class="card-body p-4">
+                            <div class="d-flex align-items-center gap-3 mb-4">
+                                <div class="avatar-table flex-shrink-0"><i class="bi bi-person-fill" aria-hidden="true"></i></div>
+                                <div class="text-break">
+                                    <h2 class="h5 fw-bold mb-1">@funcionario.Nombres @funcionario.Apellidos</h2>
+                                    <span class="text-muted small">Funcionario municipal</span>
+                                </div>
+                            </div>
+                            <dl class="mb-0">
+                                <dt class="small text-muted">Identificación</dt>
+                                <dd class="mb-3">@funcionario.Identificacion</dd>
+                                <dt class="small text-muted">Correo institucional</dt>
+                                <dd class="mb-3 text-break">@(string.IsNullOrWhiteSpace(funcionario.Email) ? "No registrado" : funcionario.Email)</dd>
+                                <dt class="small text-muted">Departamento</dt>
+                                <dd class="mb-3">@funcionario.NombreDepartamento</dd>
+                                <dt class="small text-muted">Roles</dt>
+                                <dd class="mb-3 d-flex flex-wrap gap-1">
+                                    @if (funcionario.Roles?.Any() == true)
+                                    {
+                                        @foreach (var rol in funcionario.Roles)
+                                        {
+                                            <span class="badge @GetRolBadgeClass(rol)">@rol</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">Sin rol</span>
+                                    }
+                                </dd>
+                                <dt class="small text-muted">Fecha de registro (UTC)</dt>
+                                <dd class="mb-0">@(funcionario.FechaCreacion.ToString("dd/MM/yyyy HH:mm"))</dd>
+                            </dl>
+                        </div>
+                    </section>
+                </div>
+                <div class="col-12 col-xl-7">
+                    <section class="card border-0 shadow-sm rounded-4 mb-4">
+                        <div class="card-body p-4">
+                            <h2 class="h5 fw-bold mb-3">Estado de la cuenta</h2>
+                            <dl class="mb-0">
+                                <div class="d-flex justify-content-between align-items-center gap-2 py-3 border-bottom">
+                                    <dt>Estado administrativo</dt>
+                                    <dd class="mb-0"><span class="badge @(funcionario.EstadoActivo ? "bg-success" : "bg-danger")">@(funcionario.EstadoActivo ? "Activo" : "Inactivo")</span></dd>
+                                </div>
+                                <div class="d-flex justify-content-between align-items-center gap-2 py-3 border-bottom">
+                                    <dt>Correo electrónico</dt>
+                                    <dd class="mb-0"><span class="badge @(funcionario.EmailConfirmed && !string.IsNullOrWhiteSpace(funcionario.Email) ? "bg-success" : "bg-secondary")">@(funcionario.EmailConfirmed && !string.IsNullOrWhiteSpace(funcionario.Email) ? "Verificado" : "No verificado")</span></dd>
+                                </div>
+                                <div class="d-flex justify-content-between align-items-center gap-2 py-3 border-bottom">
+                                    <dt>Contraseña</dt>
+                                    <dd class="mb-0"><span class="badge @(funcionario.TienePassword ? "bg-success" : "bg-secondary")">@(funcionario.TienePassword ? "Establecida" : "Pendiente")</span></dd>
+                                </div>
+                                <div class="d-flex justify-content-between align-items-center gap-2 py-3">
+                                    <dt>Verificación en dos pasos</dt>
+                                    <dd class="mb-0"><span class="badge @(funcionario.MfaConfigurado == true ? "bg-success" : "bg-secondary")">@(funcionario.MfaConfigurado == true ? "Configurada" : funcionario.MfaConfigurado == false ? "No configurada" : "No disponible")</span></dd>
+                                </div>
+                            </dl>
+                        </div>
+                    </section>
+                    <section class="card border-0 shadow-sm rounded-4">
+                        <div class="card-body p-4">
+                            <h2 class="h5 fw-bold mb-3">Gestión administrativa</h2>
+                            @if (EsProtegido(funcionario))
+                            {
+                                <div class="alert alert-info mb-0 small">Cuenta administrativa protegida. Los cambios de acceso se deben gestionar mediante los procedimientos autorizados.</div>
+                            }
+                            else
+                            {
+                                <div class="d-flex flex-wrap gap-2">
+                                    @if (accesos.Administrar(Permissions.Usuarios.Edicion))
+                                    {
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="() => AbrirModalEditar(funcionario)"><i class="bi bi-pencil-square me-1" aria-hidden="true"></i>Editar datos</button>
+                                    }
+                                    @if (PuedeCorregirCorreo(funcionario))
+                                    {
+                                        <button type="button" class="btn btn-outline-warning" disabled="@corrigiendoCorreo" @onclick="() => AbrirCorreccionCorreo(funcionario)"><i class="bi bi-envelope-exclamation me-1" aria-hidden="true"></i>Corregir correo pendiente</button>
+                                    }
+                                    @if (PuedeSolicitarCorreo(funcionario) && MotivoCorreo(funcionario) == null)
+                                    {
+                                        <button type="button" class="btn btn-outline-primary" disabled="@enviandoCorreo" @onclick="() => AbrirSolicitud(funcionario)"><i class="bi bi-envelope me-1" aria-hidden="true"></i>Reenviar activación</button>
+                                    }
+                                    @if (accesos.Administrar(Permissions.Usuarios.ConsultarPermisos))
+                                    {
+                                        <button type="button" class="btn btn-outline-primary" disabled="@guardandoPermisos" @onclick="() => AbrirModalPermisosUsuario(funcionario)"><i class="bi bi-shield-lock me-1" aria-hidden="true"></i>Consultar permisos</button>
+                                    }
+                                    @if (accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa) && MotivoRecuperacion(funcionario) == null)
+                                    {
+                                        <a class="btn btn-outline-primary" href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"><i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar contraseña</a>
+                                    }
+                                    @if (PuedeCambiarEstado(funcionario))
+                                    {
+                                        <button type="button" class="btn @(funcionario.EstadoActivo ? "btn-outline-danger" : "btn-outline-success")" disabled="@procesandoEstado" @onclick="() => SolicitarCambioEstado(funcionario)">
+                                            <i class="bi @(funcionario.EstadoActivo ? "bi-person-x" : "bi-person-check") me-1" aria-hidden="true"></i>@(funcionario.EstadoActivo ? "Desactivar cuenta" : "Habilitar cuenta")
+                                        </button>
+                                    }
+                                </div>
+                                @if (accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa) && MotivoRecuperacion(funcionario) is string motivo)
+                                {
+                                    <p class="small text-muted mt-3 mb-0">Recuperación de contraseña no disponible: @motivo</p>
+                                }
+                                @if (!accesos.Administrar(Permissions.Usuarios.Edicion) && !PuedeCorregirCorreo(funcionario) &&
+                                    !(PuedeSolicitarCorreo(funcionario) && MotivoCorreo(funcionario) == null) &&
+                                    !accesos.Administrar(Permissions.Usuarios.ConsultarPermisos) &&
+                                    !(accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa) && MotivoRecuperacion(funcionario) == null) &&
+                                    !PuedeCambiarEstado(funcionario))
+                                {
+                                    <p class="small text-muted mb-0">No hay operaciones administrativas disponibles para esta cuenta.</p>
+                                }
+                            }
+                        </div>
+                    </section>
+                </div>
+            </div>
+        }
+    </div>
+}
+else
+{
+    <PageTitle>Gestión de funcionarios | SGC Antonio Ante</PageTitle>
 <div class="container-fluid py-4 animate-fade-in">
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-4 gap-3">
         <div>
@@ -35,22 +198,6 @@
             }
         </div>
     </div>
-
-    @if (!string.IsNullOrEmpty(toastMensaje))
-    {
-        <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1090;">
-            <div class="toast show shadow-lg border-0 bg-white" role="alert">
-                <div class="toast-header @(toastEsExito ? "bg-success text-white" : "bg-danger text-white") border-0 py-2">
-                    <i class="bi @(toastEsExito ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill") me-2 fs-6"></i>
-                    <strong class="me-auto">@(toastEsExito ? "Éxito" : "Atención")</strong>
-                    <button type="button" class="btn-close btn-close-white" @onclick="OcultarToast"></button>
-                </div>
-                <div class="toast-body fw-medium text-dark py-3">
-                    @toastMensaje
-                </div>
-            </div>
-        </div>
-    }
 
     <div class="card border-0 shadow-sm mb-4 bg-white rounded-4">
         <div class="card-body p-3">
@@ -134,7 +281,6 @@
                     {
                         @foreach (var funcionario in resultadoPaginado.Items)
                         {
-                            var bloqueoCorreo = MotivoCorreo(funcionario);
                             <tr @key="funcionario.Id" class="funcionario-row @(funcionario.EstadoActivo ? "" : "table-light opacity-75")">
                                 <td class="ps-4 py-3">
                                     <div class="d-flex align-items-center gap-3">
@@ -143,7 +289,6 @@
                                         </div>
                                         <div>
                                             <div class="fw-bold text-dark lh-1 mb-1">@funcionario.Nombres @funcionario.Apellidos</div>
-                                            <span class="text-muted font-monospace" style="font-size: 0.7rem;">ID: @ShortGuid(funcionario.Id)</span>
                                         </div>
                                     </div>
                                 </td>
@@ -166,22 +311,6 @@
                                         else if (!funcionario.TienePassword && funcionario.EmailConfirmed)
                                         {
                                             <span class="text-warning-emphasis">Estado de cuenta inconsistente. Contactar a Sistemas.</span>
-                                        }
-                                        @if (PuedeSolicitarCorreo(funcionario))
-                                        {
-                                            @if (bloqueoCorreo == null)
-                                            {
-                                                <button type="button" class="sgc-enviar" disabled="@enviandoCorreo"
-                                                        @onclick="() => AbrirSolicitud(funcionario)" aria-haspopup="dialog">
-                                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>Reenviar activación
-                                                </button>
-                                            }
-                                            else
-                                            {
-                                                <span class="text-muted" title="@bloqueoCorreo">
-                                                    <i class="bi bi-lock me-1" aria-hidden="true"></i>@bloqueoCorreo
-                                                </span>
-                                            }
                                         }
                                     </div>
                                 </td>
@@ -220,60 +349,10 @@
                                     }
                                 </td>
                                 <td class="text-end pe-4 py-3">
-                                    <div class="d-inline-flex gap-1">
-                                        @if (accesos.Administrar(Permissions.Usuarios.Edicion) && !EsProtegido(funcionario))
-                                        {
-                                            <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalEditar(funcionario)">
-                                            <i class="bi bi-pencil-square"></i>
-                                        </button>
-                                        }
-                                        @if (PuedeCorregirCorreo(funcionario))
-                                        {
-                                            <button type="button" class="btn btn-sm btn-outline-warning rounded-2 btn-action"
-                                                    title="Corregir correo antes de la activación" aria-label="Corregir correo antes de la activación"
-                                                    disabled="@corrigiendoCorreo" @onclick="() => AbrirCorreccionCorreo(funcionario)">
-                                                <i class="bi bi-envelope-exclamation" aria-hidden="true"></i>
-                                            </button>
-                                        }
-                                        @if (accesos.Administrar(Permissions.Usuarios.ConsultarPermisos) && !EsProtegido(funcionario))
-                                        {
-                                            <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Consultar permisos del funcionario" disabled="@(EsProtegido(funcionario) || guardandoPermisos)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
-                                            <i class="bi bi-shield-lock"></i>
-                                        </button>
-                                        }
-                                        @if (accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa))
-                                        {
-                                                @if (MotivoRecuperacion(funcionario) is string motivo)
-                                                {
-                                                    <span class="sgc-motivo" tabindex="0" title="@motivo" aria-label="@($"Recuperación no disponible. {motivo}")">
-                                                        <button type="button" class="btn btn-sm btn-outline-secondary rounded-2 btn-action text-nowrap" disabled>
-                                                            <i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar
-                                                        </button>
-                                                        <span class="sgc-explicacion" aria-hidden="true">@motivo</span>
-                                                    </span>
-                                                }
-                                                else
-                                                {
-                                                    <a class="btn btn-sm btn-outline-primary rounded-2 btn-action text-nowrap"
-                                                       href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"
-                                                       title="Recuperación administrativa de contraseña">
-                                                        <i class="bi bi-key-fill me-1" aria-hidden="true"></i>Recuperar
-                                                    </a>
-                                                }
-                                        }
-                                        @if (funcionario.EstadoActivo && PuedeCambiarEstado(funcionario))
-                                        {
-                                            <button class="btn btn-sm btn-outline-danger rounded-2 btn-action" title="Desactivar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
-                                                <i class="bi bi-person-x-fill"></i>
-                                            </button>
-                                        }
-                                        else if (!funcionario.EstadoActivo && PuedeCambiarEstado(funcionario))
-                                        {
-                                            <button class="btn btn-sm btn-outline-success rounded-2 btn-action" title="Habilitar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
-                                                <i class="bi bi-person-check-fill"></i>
-                                            </button>
-                                        }
-                                    </div>
+                                    <a class="btn btn-sm btn-outline-primary text-nowrap"
+                                       href="@($"seguridad/usuarios/{funcionario.Id:D}")">
+                                        <i class="bi bi-person-vcard me-1" aria-hidden="true"></i>Ver perfil
+                                    </a>
                                 </td>
                             </tr>
                         }
@@ -328,6 +407,8 @@
         }
     </div>
 </div>
+
+}
 
 @if (mostrarModalCrear)
 {
@@ -874,6 +955,22 @@
 </style>
 
 @code {
+    [Parameter]
+    public Guid? IdPerfil { get; set; }
+
+    private UsuarioResponseDto? perfilFuncionario;
+    private bool componenteFinalizado;
+    private long revisionPerfil;
+
+    public void Dispose()
+    {
+        componenteFinalizado = true;
+        ++revisionPerfil;
+        _debounceTimer?.Dispose();
+        toastCts?.Cancel();
+        toastCts?.Dispose();
+    }
+
     private AccesosPagina accesos = AccesosPagina.Vacio;
     private async Task ActualizarAccesosAsync() =>
         accesos = await AccesosPagina.ConsultarAsync(AuthStateProvider, ServicioPermisos);
@@ -964,7 +1061,26 @@
 
     private async Task CargarNominaUsuariosPaginada()
     {
+        if (componenteFinalizado) return;
         cargando = true;
+        if (IdPerfil is Guid id)
+        {
+            var revision = ++revisionPerfil;
+            perfilFuncionario = null;
+            try
+            {
+                await ActualizarAccesosAsync();
+                if (!accesos.Administrar(Permissions.Usuarios.Lectura)) return;
+                var perfil = await UsuarioService.ObtenerPorIdAsync(id);
+                if (!componenteFinalizado && revision == revisionPerfil && perfil?.Id == id)
+                    perfilFuncionario = perfil;
+            }
+            finally
+            {
+                if (!componenteFinalizado && revision == revisionPerfil) cargando = false;
+            }
+            return;
+        }
         bool? estadoActivo = filtroEstadoTexto switch
         {
             "ACTIVO" => true,
@@ -987,10 +1103,12 @@
     private void OnBusquedaKeyUp(KeyboardEventArgs e)
     {
         _debounceTimer?.Dispose();
-        _debounceTimer = new System.Threading.Timer(_ =>
+        _debounceTimer = new System.Threading.Timer(estado =>
         {
-            InvokeAsync(async () =>
+            if (componenteFinalizado) return;
+            _ = InvokeAsync(async () =>
             {
+                if (componenteFinalizado) return;
                 paginaActual = 1;
                 await CargarNominaUsuariosPaginada();
                 StateHasChanged();
@@ -1283,7 +1401,7 @@
             mensajeEnvio = resultado.Mensaje;
             if (solicitudAceptada)
             {
-                mensajeEnvio += " Cuando el funcionario termine, pulse Refrescar en el listado.";
+                mensajeEnvio += " Cuando el funcionario termine, pulse Refrescar en su perfil.";
                 enfocarDialogo = true;
             }
         }
@@ -1407,7 +1525,9 @@
     // --- UTILIDADES ---
     private async Task MostrarToast(string mensaje, bool esExito = true)
     {
+        if (componenteFinalizado) return;
         toastCts?.Cancel();
+        toastCts?.Dispose();
         toastCts = new CancellationTokenSource();
         toastMensaje = mensaje;
         toastEsExito = esExito;
@@ -1416,6 +1536,7 @@
         try
         {
             await Task.Delay(4000, toastCts.Token);
+            if (componenteFinalizado) return;
             toastMensaje = string.Empty;
             StateHasChanged();
         }

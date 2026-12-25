@@ -14,6 +14,8 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
         public bool EstadoActivo { get; set; }
         public bool EmailConfirmed { get; set; }
         public bool TienePassword { get; set; }
+        // Solo se informa en la consulta de detalle; nunca se expone la clave TOTP.
+        public bool? MfaConfigurado { get; set; }
         public DateTime FechaCreacion { get; set; }
         public List<string> Roles { get; set; } = new();
     }

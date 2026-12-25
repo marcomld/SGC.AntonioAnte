@@ -1,0 +1,13 @@
+@page "/seguridad/usuarios/{Id:guid}"
+@using System
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using SGC.AntonioAnte.Shared.Constants
+@attribute [Authorize(Policy = Permissions.Usuarios.Lectura, Roles = "AdminSistemas,SuperAdmin")]
+
+<Usuarios @key="Id" IdPerfil="Id" />
+
+@code {
+    [Parameter]
+    public Guid Id { get; set; }
+}

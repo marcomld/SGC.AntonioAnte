@@ -16,6 +16,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
     [ApiController]
     [Route("api/v1/seguridad/usuarios")]
     [Authorize(Roles = "AdminSistemas,SuperAdmin")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class UsuariosController : ControllerBase
     {
         private readonly IMediator _mediator;

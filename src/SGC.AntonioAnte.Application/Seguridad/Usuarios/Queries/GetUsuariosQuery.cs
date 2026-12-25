@@ -48,7 +48,11 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Queries
         public async Task<UsuarioResponseDto?> Handle(GetUsuarioDetalleQuery request, CancellationToken cancellationToken)
         {
             var u = await _manager.Users.AsNoTracking().Include(x => x.Departamento).SingleOrDefaultAsync(x => x.Id == request.Id, cancellationToken);
-            return u == null ? null : await UsuarioDtoMapper.MapearAsync(_manager, u);
+            if (u == null) return null;
+            var resultado = await UsuarioDtoMapper.MapearAsync(_manager, u);
+            // Indicador administrativo de configuración, no prueba de que el factor sea utilizable.
+            resultado.MfaConfigurado = u.TwoFactorEnabled;
+            return resultado;
         }
     }
     internal static class UsuarioDtoMapper
