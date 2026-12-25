@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SGC.AntonioAnte.Application.Common.Exceptions;
@@ -45,207 +46,190 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
         // 1. CREACIÓN DE SESIÓN
         // =====================================================
 
-        public async Task<ResultadoSesion> CrearSesionAsync(
-            Guid usuarioId,
-            string securityStampVerificado,
-            bool recordarme,
-            string? refreshTokenAnterior,
-            CancellationToken cancellationToken)
+        private const string ProveedorSesionMfa = "SGC.MfaSesion";
+        private const string ValorSesionMfa = "TOTP.v1";
+
+        public async Task<ResultadoSesion> PrepararSesionMfaAsync(
+            IApplicationDbContext context, MfaSesionAcreditada prueba,
+            string? refreshTokenAnterior, CancellationToken ct)
         {
-            // Valores estables ante posibles reintentos de EF Core.
+            if (context is not ApplicationDbContext db ||
+                db.Database.CurrentTransaction == null ||
+                !prueba.IntentarConsumir(context))
+                throw new InvalidOperationException("La sesión requiere acreditar MFA en la transacción vigente.");
+
+            var usuarioId = prueba.UsuarioId;
+            var securityStampVerificado = prueba.Sello;
+            var recordarme = prueba.Recordarme;
             var sesionId = Guid.NewGuid();
-
-            var refreshToken =
-                _tokenService.GenerarRefreshToken();
-
-            var refreshTokenHash =
-                _tokenService.CalcularHashRefreshToken(refreshToken);
-
+            var refreshToken = _tokenService.GenerarRefreshToken();
+            var refreshTokenHash = _tokenService.CalcularHashRefreshToken(refreshToken);
             var revocacionPorLimite = false;
+            var ahora = DateTime.UtcNow;
 
-            return await _executor.ExecuteAsync(
-                usuarioId,
-                async (db, ct) =>
+            var usuario = await db.Users
+                .SingleOrDefaultAsync(
+                    x => x.Id == usuarioId,
+                    ct);
+
+            if (usuario == null ||
+                !usuario.EstadoActivo ||
+                !usuario.TwoFactorEnabled ||
+                !usuario.EmailConfirmed ||
+                string.IsNullOrWhiteSpace(usuario.Email) ||
+                string.IsNullOrWhiteSpace(usuario.PasswordHash) ||
+                string.IsNullOrWhiteSpace(usuario.SecurityStamp) ||
+                usuario.SecurityStamp !=
+                    securityStampVerificado ||
+                (usuario.LockoutEnabled &&
+                 usuario.LockoutEnd.HasValue &&
+                 usuario.LockoutEnd.Value >
+                    DateTimeOffset.UtcNow))
+            {
+                throw new AuthException(
+                    AuthErrorCodes.CredencialesInvalidas,
+                    "No se pudo autorizar el inicio de sesión.");
+            }
+
+            var sesionesActivas = await db.SesionesUsuario
+                .Where(x =>
+                    x.UsuarioId == usuarioId &&
+                    x.FechaRevocacion == null &&
+                    x.FechaExpiracion > ahora &&
+                    x.SecurityStamp ==
+                        usuario.SecurityStamp)
+                .OrderBy(x => x.FechaCreacion)
+                .ThenBy(x => x.Id)
+                .ToListAsync(ct);
+
+            // Las sesiones históricas no acreditan MFA; no cuentan al límite.
+            var idsMarcados = await db.Set<IdentityUserToken<Guid>>()
+                .Where(t => t.UserId == usuarioId && t.LoginProvider == ProveedorSesionMfa &&
+                            t.Value == ValorSesionMfa)
+                .Select(t => t.Name).ToListAsync(ct);
+            var marcas = new HashSet<string>(idsMarcados, StringComparer.Ordinal);
+            foreach (var anterior in sesionesActivas.Where(x => !marcas.Contains(x.Id.ToString("D"))).ToList())
+            {
+                Revocar(db, anterior, MotivosRevocacionSesion.MfaRequerido, ahora, usuarioId);
+                sesionesActivas.Remove(anterior);
+            }
+
+            // Reemplazar una sesión previa del mismo
+            // navegador, si pertenece a este usuario.
+            if (!string.IsNullOrWhiteSpace(
+                    refreshTokenAnterior) &&
+                refreshTokenAnterior.Length == 43)
+            {
+                var hashAnterior =
+                    _tokenService.CalcularHashRefreshToken(
+                        refreshTokenAnterior);
+
+                var sesionAnterior =
+                    sesionesActivas.FirstOrDefault(x =>
+                        _tokenService.CompararHashes(
+                            x.RefreshTokenHash,
+                            hashAnterior));
+
+                if (sesionAnterior != null)
                 {
-                    var ahora = DateTime.UtcNow;
-
-                    var usuario = await db.Users
-                        .SingleOrDefaultAsync(
-                            x => x.Id == usuarioId,
-                            ct);
-
-                    if (usuario == null ||
-                        !usuario.EstadoActivo ||
-                        !usuario.EmailConfirmed ||
-                        string.IsNullOrWhiteSpace(usuario.Email) ||
-                        string.IsNullOrWhiteSpace(usuario.PasswordHash) ||
-                        string.IsNullOrWhiteSpace(usuario.SecurityStamp) ||
-                        usuario.SecurityStamp !=
-                            securityStampVerificado ||
-                        (usuario.LockoutEnabled &&
-                         usuario.LockoutEnd.HasValue &&
-                         usuario.LockoutEnd.Value >
-                            DateTimeOffset.UtcNow))
-                    {
-                        throw new AuthException(
-                            AuthErrorCodes.CredencialesInvalidas,
-                            "No se pudo autorizar el inicio de sesión.");
-                    }
-
-                    // Reconocer una creación ya confirmada
-                    // ante un posible reintento transaccional.
-                    var existente = await db.SesionesUsuario
-                        .SingleOrDefaultAsync(
-                            x => x.Id == sesionId,
-                            ct);
-
-                    if (existente != null)
-                    {
-                        ComprobarVigencia(
-                            existente,
-                            usuario,
-                            ahora);
-
-                        if (!_tokenService.CompararHashes(
-                            existente.RefreshTokenHash,
-                            refreshTokenHash))
-                        {
-                            throw SesionInvalida();
-                        }
-
-                        return await ConstruirResultadoAsync(
-                            db,
-                            usuario,
-                            existente,
-                            refreshToken,
-                            revocacionPorLimite,
-                            ct);
-                    }
-
-                    var sesionesActivas = await db.SesionesUsuario
-                        .Where(x =>
-                            x.UsuarioId == usuarioId &&
-                            x.FechaRevocacion == null &&
-                            x.FechaExpiracion > ahora &&
-                            x.SecurityStamp ==
-                                usuario.SecurityStamp)
-                        .OrderBy(x => x.FechaCreacion)
-                        .ThenBy(x => x.Id)
-                        .ToListAsync(ct);
-
-                    // Reemplazar una sesión previa del mismo
-                    // navegador, si pertenece a este usuario.
-                    if (!string.IsNullOrWhiteSpace(
-                            refreshTokenAnterior) &&
-                        refreshTokenAnterior.Length == 43)
-                    {
-                        var hashAnterior =
-                            _tokenService.CalcularHashRefreshToken(
-                                refreshTokenAnterior);
-
-                        var sesionAnterior =
-                            sesionesActivas.FirstOrDefault(x =>
-                                _tokenService.CompararHashes(
-                                    x.RefreshTokenHash,
-                                    hashAnterior));
-
-                        if (sesionAnterior != null)
-                        {
-                            Revocar(
-                                db,
-                                sesionAnterior,
-                                MotivosRevocacionSesion
-                                    .SesionReemplazada,
-                                ahora, usuarioId);
-
-                            sesionesActivas.Remove(
-                                sesionAnterior);
-                        }
-                    }
-
-                    if (sesionesActivas.Count >=
-                        _settings.MaxActiveSessions)
-                    {
-                        if (!_settings.RevokeOldestSession)
-                        {
-                            throw new AuthException(
-                                AuthErrorCodes.LimiteSesiones,
-                                "Se alcanzó el límite de sesiones activas.",
-                                409);
-                        }
-
-                        var cantidadRevocar =
-                            sesionesActivas.Count -
-                            _settings.MaxActiveSessions + 1;
-
-                        foreach (var sesionAnterior in
-                            sesionesActivas.Take(cantidadRevocar))
-                        {
-                            Revocar(
-                                db,
-                                sesionAnterior,
-                                MotivosRevocacionSesion.LimiteSesiones,
-                                ahora, usuarioId);
-
-                            revocacionPorLimite = true;
-                        }
-                    }
-
-                    var nuevaSesion = new SesionUsuario
-                    {
-                        Id = sesionId,
-
-                        UsuarioId = usuarioId,
-
-                        RefreshTokenHash = refreshTokenHash,
-
-                        FechaCreacion = ahora,
-
-                        FechaExpiracion = recordarme
-                            ? ahora.AddDays(_settings.RememberMeDays)
-                            : ahora.AddHours(_settings.NormalSessionHours),
-
-                        Recordarme = recordarme,
-
-                        SecurityStamp =
-                            usuario.SecurityStamp ?? string.Empty,
-
-                        DireccionIp = Limitar(
-                            _currentUserService.IpAddress,
-                            45),
-
-                        Navegador = Limitar(
-                            _currentUserService.UserAgent,
-                            512)
-                    };
-
-                    db.SesionesUsuario.Add(nuevaSesion);
-
-                    RegistrarAuditoria(
+                    Revocar(
                         db,
-                        usuarioId,
-                        AuditActions.SesionCreada,
-                        nuevaSesion.Id,
-                        "Nueva sesión de autenticación creada.",
+                        sesionAnterior,
+                        MotivosRevocacionSesion
+                            .SesionReemplazada,
                         ahora, usuarioId);
 
-                    RegistrarAuditoria(
+                    sesionesActivas.Remove(
+                        sesionAnterior);
+                }
+            }
+
+            if (sesionesActivas.Count >=
+                _settings.MaxActiveSessions)
+            {
+                if (!_settings.RevokeOldestSession)
+                {
+                    throw new AuthException(
+                        AuthErrorCodes.LimiteSesiones,
+                        "Se alcanzó el límite de sesiones activas.",
+                        409);
+                }
+
+                var cantidadRevocar =
+                    sesionesActivas.Count -
+                    _settings.MaxActiveSessions + 1;
+
+                foreach (var sesionAnterior in
+                    sesionesActivas.Take(cantidadRevocar))
+                {
+                    Revocar(
                         db,
-                        usuarioId,
-                        AuditActions.LoginExitoso,
-                        nuevaSesion.Id,
-                        "Inicio de sesión autorizado.",
+                        sesionAnterior,
+                        MotivosRevocacionSesion.LimiteSesiones,
                         ahora, usuarioId);
 
-                    return await ConstruirResultadoAsync(
-                        db,
-                        usuario,
-                        nuevaSesion,
-                        refreshToken,
-                        revocacionPorLimite,
-                        ct);
-                },
-                cancellationToken);
+                    revocacionPorLimite = true;
+                }
+            }
+
+            var nuevaSesion = new SesionUsuario
+            {
+                Id = sesionId,
+
+                UsuarioId = usuarioId,
+
+                RefreshTokenHash = refreshTokenHash,
+
+                FechaCreacion = ahora,
+
+                FechaExpiracion = recordarme
+                    ? ahora.AddDays(_settings.RememberMeDays)
+                    : ahora.AddHours(_settings.NormalSessionHours),
+
+                Recordarme = recordarme,
+
+                SecurityStamp =
+                    usuario.SecurityStamp ?? string.Empty,
+
+                DireccionIp = Limitar(
+                    _currentUserService.IpAddress,
+                    45),
+
+                Navegador = Limitar(
+                    _currentUserService.UserAgent,
+                    512)
+            };
+
+            db.SesionesUsuario.Add(nuevaSesion);
+            db.Set<IdentityUserToken<Guid>>().Add(new IdentityUserToken<Guid>
+            {
+                UserId = usuarioId, LoginProvider = ProveedorSesionMfa,
+                Name = sesionId.ToString("D"), Value = ValorSesionMfa
+            });
+
+            RegistrarAuditoria(
+                db,
+                usuarioId,
+                AuditActions.SesionCreada,
+                nuevaSesion.Id,
+                "Nueva sesión de autenticación creada.",
+                ahora, usuarioId);
+
+            RegistrarAuditoria(
+                db,
+                usuarioId,
+                AuditActions.LoginExitoso,
+                nuevaSesion.Id,
+                "Inicio de sesión autorizado.",
+                ahora, usuarioId);
+
+            return await ConstruirResultadoAsync(
+                db,
+                usuario,
+                nuevaSesion,
+                refreshToken,
+                revocacionPorLimite,
+                ct);
         }
 
         // =====================================================
@@ -300,6 +284,14 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     try
                     {
+                        if (!sesion.Usuario.TwoFactorEnabled ||
+                            !await TieneMarcaMfaAsync(db, sesion.UsuarioId, sesion.Id, ct))
+                        {
+                            if (!sesion.FechaRevocacion.HasValue && sesion.FechaExpiracion > ahora)
+                                Revocar(db, sesion, MotivosRevocacionSesion.MfaRequerido, ahora, null);
+                            throw new AuthException(AuthErrorCodes.SesionRevocada,
+                                "La sesión requiere autenticación de doble factor.", 401);
+                        }
                         ComprobarVigencia(
                             sesion,
                             sesion.Usuario,
@@ -460,6 +452,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             CancellationToken cancellationToken)
         {
             var ahora = DateTime.UtcNow;
+            var nombreMarca = sesionId.ToString("D");
+            var marcas = _context.Set<IdentityUserToken<Guid>>();
 
             return await _context.SesionesUsuario
                 .AsNoTracking()
@@ -469,6 +463,10 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     x.FechaRevocacion == null &&
                     x.FechaExpiracion > ahora &&
                     x.Usuario.EstadoActivo &&
+                    x.Usuario.TwoFactorEnabled &&
+                    marcas.Any(t =>
+                        t.UserId == usuarioId && t.LoginProvider == ProveedorSesionMfa &&
+                        t.Name == nombreMarca && t.Value == ValorSesionMfa) &&
                     x.Usuario.EmailConfirmed &&
                     !string.IsNullOrWhiteSpace(x.Usuario.Email) &&
                     !string.IsNullOrWhiteSpace(x.Usuario.PasswordHash) &&
@@ -707,6 +705,15 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                 SesionAnteriorRevocada =
                     sesionAnteriorRevocada
             };
+        }
+
+        private static Task<bool> TieneMarcaMfaAsync(ApplicationDbContext db, Guid usuarioId,
+            Guid sesionId, CancellationToken ct)
+        {
+            var nombre = sesionId.ToString("D");
+            return db.Set<IdentityUserToken<Guid>>().AsNoTracking().AnyAsync(t =>
+                t.UserId == usuarioId && t.LoginProvider == ProveedorSesionMfa &&
+                t.Name == nombre && t.Value == ValorSesionMfa, ct);
         }
 
         private static void ComprobarVigencia(

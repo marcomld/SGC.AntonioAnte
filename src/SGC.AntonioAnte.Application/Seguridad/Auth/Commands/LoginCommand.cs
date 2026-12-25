@@ -5,6 +5,7 @@ using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Models;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Services;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Shared.Constants;
 using System;
@@ -13,8 +14,7 @@ using System.Threading.Tasks;
 
 namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands;
 
-public record LoginCommand(string Identificacion, string Password, bool Recordarme,
-    string? RefreshTokenAnterior = null) : IRequest<ResultadoSesion>
+public record LoginCommand(string Identificacion, string Password, bool Recordarme) : IRequest<InicioMfaResultado>
 {
     public override string ToString() => nameof(LoginCommand);
 }
@@ -30,24 +30,24 @@ public class LoginCommandValidator : AbstractValidator<LoginCommand>
     }
 }
 
-public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion>
+public class LoginCommandHandler : IRequestHandler<LoginCommand, InicioMfaResultado>
 {
     private readonly UserManager<Usuario> _userManager;
-    private readonly ISesionService _sesionService;
+    private readonly MfaDesafioService _desafios;
     private readonly IDummyPasswordVerifier _dummyVerifier;
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
     private readonly ISecurityTransactionExecutor _executor;
 
-    public LoginCommandHandler(UserManager<Usuario> userManager, ISesionService sesionService,
+    public LoginCommandHandler(UserManager<Usuario> userManager, MfaDesafioService desafios,
         IDummyPasswordVerifier dummyVerifier, IApplicationDbContext context,
         ICurrentUserService currentUserService, ISecurityTransactionExecutor executor)
     {
-        _userManager = userManager; _sesionService = sesionService; _dummyVerifier = dummyVerifier;
+        _userManager = userManager; _desafios = desafios; _dummyVerifier = dummyVerifier;
         _context = context; _currentUserService = currentUserService; _executor = executor;
     }
 
-    public async Task<ResultadoSesion> Handle(LoginCommand request, CancellationToken cancellationToken)
+    public async Task<InicioMfaResultado> Handle(LoginCommand request, CancellationToken cancellationToken)
     {
         var nombre = request.Identificacion.Trim();
         var candidato = await _userManager.FindByNameAsync(nombre);
@@ -59,7 +59,7 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion
             throw CredencialesInvalidas();
         }
 
-        var resultado = await _executor.ExecuteAsync<(string? Stamp, Exception? Error)>(
+        var resultado = await _executor.ExecuteAsync<(InicioMfaResultado? Desafio, Exception? Error)>(
             candidato.Id, async (context, manager, ct) =>
         {
             var usuario = await manager.FindByNameAsync(nombre);
@@ -104,14 +104,15 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion
                     "Su correo institucional no está confirmado. Use «¿Olvidaste tu contraseña?» con su correo registrado para verificarlo y establecer una nueva contraseña. Si no tiene acceso a ese buzón, contacte a Sistemas.", 403));
             }
             ComprobarResultadoIdentity(await manager.ResetAccessFailedCountAsync(usuario));
-            return (usuario.SecurityStamp ?? string.Empty, null);
+            var desafio = await _desafios.EmitirAsync(context, manager, usuario, request.Recordarme, ct);
+            return (new InicioMfaResultado(desafio.Credencial, desafio.VinculoNavegador,
+                desafio.ExpiraUtc, desafio.RequiereEnrolamiento), null);
         }, cancellationToken);
 
         // Los rechazos previstos se lanzan después del commit de su auditoría y contador.
         if (resultado.Error != null) throw resultado.Error;
-        // No anidar locks: el servicio de sesión vuelve a comprobar el estado y sello.
-        return await _sesionService.CrearSesionAsync(candidato.Id, resultado.Stamp!,
-            request.Recordarme, request.RefreshTokenAnterior, cancellationToken);
+        // No emitir JWT ni cookie de renovación en el primer factor.
+        return resultado.Desafio ?? throw CredencialesInvalidas();
     }
 
     private static AuthException CredencialesInvalidas() => new(AuthErrorCodes.CredencialesInvalidas,

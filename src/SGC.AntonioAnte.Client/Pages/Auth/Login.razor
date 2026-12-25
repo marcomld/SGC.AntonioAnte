@@ -40,8 +40,8 @@
                 <div class="card-accent-bar"></div>
                 <div class="p-4 p-md-5">
                     <div class="text-center mb-4">
-                        <h3 class="fw-bold text-dark">Bienvenido Funcionario</h3>
-                        <p class="text-muted small">Ingresa tus credenciales auditadas para continuar.</p>
+                        <h3 class="fw-bold text-dark">@(mfaPendiente ? "Verificación en dos pasos" : "Bienvenido Funcionario")</h3>
+                        <p class="text-muted small">@(mfaPendiente ? "Confirma tu identidad con tu aplicación autenticadora." : "Ingresa tus credenciales auditadas para continuar.")</p>
                     </div>
                     @if (!string.IsNullOrEmpty(avisoMensaje))
                     {
@@ -60,6 +60,45 @@
                             </div>
                         </div>
                     }
+                    @if (mfaPendiente)
+                    {
+                        @if (requiereEnrolamiento)
+                        {
+                            @if (configuracionMfa != null)
+                            {
+                                <div class="text-center mb-3">
+                                    <p class="small text-muted">Agrega una cuenta en Microsoft Authenticator o Google Authenticator y escanea el QR.</p>
+                                    <img src="@("data:image/png;base64," + configuracionMfa.QrPngBase64)" alt="Código QR para configurar el autenticador" class="img-fluid border rounded p-2" width="220" height="220" />
+                                    <details class="mt-2 text-start">
+                                        <summary class="small">Ingresar clave manualmente</summary>
+                                        <p class="small text-muted mb-1">Basada en tiempo, 6 dígitos, 30 segundos.</p>
+                                        <code class="text-break user-select-all">@configuracionMfa.ClaveManual</code>
+                                    </details>
+                                </div>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-outline-primary w-100 mb-3" @onclick="PrepararMfa" disabled="@procesando">Mostrar código QR</button>
+                            }
+                        }
+                        <p class="text-muted small text-center">Tiempo restante: @TiempoMfa</p>
+                        <EditForm Model="@codigoMfa" OnSubmit="VerificarMfa">
+                            <div class="form-floating mb-3">
+                                <InputText id="codigo-mfa" class="form-control text-center" @bind-Value="codigoMfa.Codigo"
+                                           maxlength="6" inputmode="numeric" autocomplete="one-time-code"
+                                           placeholder="000000" disabled="@procesando" />
+                                <label for="codigo-mfa">Código de seis dígitos</label>
+                            </div>
+                            <div class="d-grid gap-2">
+                                <button type="submit" class="btn btn-primary btn-lg" disabled="@(procesando || (requiereEnrolamiento && configuracionMfa == null))">
+                                    @(procesando ? "Verificando..." : "Confirmar código")
+                                </button>
+                                <button type="button" class="btn btn-outline-secondary" disabled="@procesando" @onclick="CancelarMfa">Volver al inicio de sesión</button>
+                            </div>
+                        </EditForm>
+                    }
+                    else
+                    {
                     <EditForm Model="@credenciales" OnValidSubmit="HandleValidSubmit">
                         <DataAnnotationsValidator />
                         <div class="form-floating mb-3">
@@ -109,6 +148,8 @@
                             </button>
                         </div>
                     </EditForm>
+                    }
+
                 </div>
             </div>
             <div class="position-absolute bottom-0 w-100 text-center pb-3">
@@ -155,6 +196,15 @@
     private string errorMensaje = string.Empty;
     private string avisoMensaje = string.Empty;
     private bool procesando;
+    private bool mfaPendiente;
+    private bool requiereEnrolamiento;
+    private DateTimeOffset? mfaExpiraUtc;
+    private Task? temporizadorMfa;
+    private int SegundosMfa => mfaExpiraUtc.HasValue
+        ? (int)Math.Max(0, Math.Ceiling((mfaExpiraUtc.Value - DateTimeOffset.UtcNow).TotalSeconds)) : 0;
+    private string TiempoMfa => $"{SegundosMfa / 60:D2}:{SegundosMfa % 60:D2}";
+    private MfaConfiguracionDto? configuracionMfa;
+    private readonly MfaCodigoDto codigoMfa = new();
     private bool mostrarPassword;
     private bool disposed;
     private DateTimeOffset? bloqueoHasta;
@@ -205,6 +255,19 @@
                 NavegarAlDestino();
                 return;
             }
+            if (resultado.MfaRequerido)
+            {
+                mfaPendiente = true;
+                requiereEnrolamiento = resultado.RequiereEnrolamiento;
+                mfaExpiraUtc = resultado.MfaExpiraUtc;
+                if (temporizadorMfa == null || temporizadorMfa.IsCompleted)
+                    temporizadorMfa = ActualizarMfaAsync(vida.Token);
+                credenciales.Password = string.Empty;
+                mostrarPassword = false;
+                if (requiereEnrolamiento)
+                    AplicarResultadoMfa(await AuthService.PrepararMfaAsync(vida.Token));
+                return;
+            }
             if (resultado.CuentaBloqueada && resultado.SegundosRestantes > 0)
             {
                 bloqueoHasta = DateTimeOffset.UtcNow.AddSeconds(resultado.SegundosRestantes);
@@ -229,6 +292,110 @@
             mostrarPassword = false;
             procesando = false;
         }
+    }
+
+    private async Task PrepararMfa()
+    {
+        if (procesando || disposed) return;
+        procesando = true;
+        errorMensaje = string.Empty;
+        try { AplicarResultadoMfa(await AuthService.PrepararMfaAsync(vida.Token)); }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed) { VolverAlLogin(); errorMensaje = "No se pudo preparar el autenticador."; } }
+        finally { procesando = false; }
+    }
+
+    private async Task VerificarMfa()
+    {
+        if (procesando || disposed || !mfaPendiente) return;
+        if (codigoMfa.Codigo.Length != 6 || codigoMfa.Codigo.Any(c => c < '0' || c > '9'))
+        {
+            errorMensaje = "Ingrese los seis dígitos de su aplicación autenticadora.";
+            return;
+        }
+        procesando = true;
+        errorMensaje = string.Empty;
+        try
+        {
+            var res = await AuthService.VerificarMfaAsync(codigoMfa.Codigo, vida.Token);
+            if (disposed) return;
+            if (res.Exitoso && SessionState.ObtenerAccessToken() != null)
+            {
+                configuracionMfa = null;
+                mfaPendiente = false;
+                NavegarAlDestino();
+                return;
+            }
+            AplicarResultadoMfa(res);
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed) { VolverAlLogin(); errorMensaje = "No se pudo confirmar el acceso."; } }
+        finally { codigoMfa.Codigo = string.Empty; procesando = false; }
+    }
+
+    private void AplicarResultadoMfa(LoginResultadoDto resultado)
+    {
+        if (disposed) return;
+        if (!resultado.MfaRequerido)
+        {
+            VolverAlLogin();
+            errorMensaje = resultado.Mensaje;
+            return;
+        }
+        if (resultado.MfaExpiraUtc.HasValue) mfaExpiraUtc = resultado.MfaExpiraUtc;
+        if (resultado.ConfiguracionMfa != null)
+        {
+            configuracionMfa = resultado.ConfiguracionMfa;
+            if (!mfaExpiraUtc.HasValue || configuracionMfa.ExpiraUtc < mfaExpiraUtc.Value)
+                mfaExpiraUtc = configuracionMfa.ExpiraUtc;
+        }
+        if (resultado.StatusCode >= 400) errorMensaje = resultado.Mensaje;
+    }
+
+    private async Task CancelarMfa()
+    {
+        if (procesando || disposed) return;
+        procesando = true;
+        try
+        {
+            var confirmado = await AuthService.CancelarMfaAsync(vida.Token);
+            if (disposed) return;
+            VolverAlLogin();
+            if (!confirmado) avisoMensaje = "El proceso local fue cerrado. No se confirmó la cancelación remota; el desafío expira en pocos minutos.";
+        }
+        finally { procesando = false; }
+    }
+
+    private void VolverAlLogin()
+    {
+        AuthService.DescartarMfaLocal();
+        configuracionMfa = null;
+        codigoMfa.Codigo = string.Empty;
+        mfaPendiente = false;
+        requiereEnrolamiento = false;
+        mfaExpiraUtc = null;
+        errorMensaje = string.Empty;
+    }
+
+    private async Task ActualizarMfaAsync(CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                if (disposed || !mfaPendiente) return;
+                if (SegundosMfa <= 0 && !procesando)
+                {
+                    VolverAlLogin();
+                    avisoMensaje = "El proceso de autenticación expiró. Inicia sesión nuevamente.";
+                    await InvokeAsync(StateHasChanged);
+                    return;
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private async Task ActualizarBloqueoAsync(CancellationToken token)
@@ -277,6 +444,9 @@
     {
         if (disposed) return;
         disposed = true;
+        AuthService.DescartarMfaLocal();
+        configuracionMfa = null;
+        codigoMfa.Codigo = string.Empty;
         vida.Cancel();
         vida.Dispose();
         credenciales.Password = string.Empty;

@@ -116,6 +116,14 @@ public sealed class MfaDesafioService
         return new MfaDesafioResultado(resultado, null, false);
     }
 
+    internal async Task CancelarAsync(UserManager<Usuario> manager, Usuario usuario,
+        string? credencial, string? vinculo, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await LeerAutorizadoAsync(manager, usuario, credencial, vinculo);
+        ExigirIdentity(await manager.RemoveAuthenticationTokenAsync(usuario, Proveedor, Nombre));
+    }
+
     private async Task<Estado> LeerAutorizadoAsync(UserManager<Usuario> manager,
         Usuario usuario, string? credencial, string? vinculo)
     {

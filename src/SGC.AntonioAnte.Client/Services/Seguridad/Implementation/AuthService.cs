@@ -1,7 +1,8 @@
-﻿using SGC.AntonioAnte.Client.Infrastructure.Http;
+using SGC.AntonioAnte.Client.Infrastructure.Http;
 using SGC.AntonioAnte.Client.Infrastructure.Security;
 using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.Shared.Constants;
 using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
 using Microsoft.JSInterop;
 using System.Net.Http.Headers;
@@ -34,6 +35,17 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         private readonly BrowserAuthCoordinator _browserCoordinator;
 
         private readonly ApiEndpointSettings _apiSettings;
+        // Solo memoria de esta instancia/pestaña. Nunca guardar en Web Storage.
+        private MfaDesafioDto? _mfa;
+        private long _mfaVersion;
+        private string? _mfaGeneracion;
+
+        public void DescartarMfaLocal()
+        {
+            _mfa = null;
+            _mfaGeneracion = null;
+            _mfaVersion = -1;
+        }
 
         public AuthService(
             IHttpClientFactory httpClientFactory,
@@ -73,6 +85,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                 // Un login explícito representa una nueva
                 // operación de establecimiento de identidad.
 
+                DescartarMfaLocal();
                 _sessionState.LimpiarSesion(
                     EstadoSesionCliente.NoAutenticada);
 
@@ -118,44 +131,23 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                     };
                 }
 
-                var resultado = await respuesta.Content
-                    .ReadFromJsonAsync<
-                        RespuestaApi<TokenResponseDto>>(
-                            _jsonOptions,
-                            cancellationToken);
+                if (respuesta.StatusCode != HttpStatusCode.Accepted)
+                    return LoginFallido("La respuesta no corresponde al protocolo MFA.");
+                var resultado = await respuesta.Content.ReadFromJsonAsync<RespuestaApi<MfaDesafioDto>>(
+                    _jsonOptions, cancellationToken);
+                var desafio = resultado?.Data;
+                if (desafio == null || desafio.Credencial?.Length != 76 ||
+                    desafio.ExpiraUtc <= DateTimeOffset.UtcNow ||
+                    !_sessionState.EsVersionActual(version) ||
+                    !await _browserCoordinator.ComprobarGeneracionAsync())
+                    return LoginFallido("El proceso de autenticación no pudo confirmarse.");
+                cancellationToken.ThrowIfCancellationRequested();
 
-                if (resultado?.Data == null)
-                {
-                    return LoginFallido(
-                        "El servidor devolvió una respuesta inválida.");
-                }
+                _mfa = desafio;
+                _mfaVersion = version;
+                _mfaGeneracion = _browserCoordinator.Generation;
+                return PendienteMfa("Complete la autenticación de doble factor.");
 
-                if (!_sessionState.IntentarEstablecerSesion(
-                        resultado.Data,
-                        version))
-                {
-                    return LoginFallido(
-                        "No se pudo establecer la sesión.");
-                }
-
-                // El login explícito fue confirmado.
-                // Eliminar el bloqueo de restauración.
-
-                await _logoutPending.LimpiarAsync();
-
-                _coordinator.Restablecer();
-
-                return new LoginResultadoDto
-                {
-                    Exitoso = true,
-
-                    Tokens = resultado.Data,
-
-                    StatusCode = (int)respuesta.StatusCode,
-
-                    Mensaje = resultado.Mensaje ??
-                        "Inicio de sesión exitoso."
-                };
             }
             catch (JSException)
             {
@@ -226,6 +218,148 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                 return LoginFallido(
                     "No se pudo establecer la coordinación " +
                     "segura del navegador.");
+            }
+        }
+
+        private LoginResultadoDto PendienteMfa(string mensaje, string codigo = "", int status = 202,
+            MfaConfiguracionDto? configuracion = null) => new()
+        {
+            Exitoso = false, MfaRequerido = _mfa != null,
+            RequiereEnrolamiento = _mfa?.RequiereEnrolamiento == true,
+            MfaExpiraUtc = _mfa?.ExpiraUtc, ConfiguracionMfa = configuracion,
+            Mensaje = mensaje, Codigo = codigo, StatusCode = status
+        };
+
+        public Task<LoginResultadoDto> PrepararMfaAsync(CancellationToken ct = default) =>
+            EjecutarMfaAsync(true, string.Empty, ct);
+
+        public Task<LoginResultadoDto> VerificarMfaAsync(string codigo, CancellationToken ct = default) =>
+            EjecutarMfaAsync(false, codigo, ct);
+
+        public async Task<bool> CancelarMfaAsync(CancellationToken ct = default)
+        {
+            var observado = _mfa;
+            var generacion = _mfaGeneracion;
+            if (observado == null) return true;
+            // Descartar inmediatamente en memoria, incluso sin conexión.
+            DescartarMfaLocal();
+            try
+            {
+                return await _browserCoordinator.EjecutarAsync(async () =>
+                {
+                    await _coordinator.Semaphore.WaitAsync(ct);
+                    try
+                    {
+                        if (generacion != _browserCoordinator.Generation ||
+                            !await _browserCoordinator.ComprobarGeneracionAsync()) return false;
+                        using var client = CrearClienteAutenticacion();
+                        using var res = await client.PostAsJsonAsync(RutaBase + "mfa/cancelar",
+                            new MfaSolicitudDto { Credencial = observado.Credencial }, ct);
+                        return res.IsSuccessStatusCode;
+                    }
+                    finally { _coordinator.Semaphore.Release(); }
+                });
+            }
+            catch (Exception ex) when (ex is JSException or HttpRequestException or OperationCanceledException)
+            { return false; }
+        }
+
+        private async Task<LoginResultadoDto> EjecutarMfaAsync(bool preparar, string codigo, CancellationToken ct)
+        {
+            var observado = _mfa;
+            if (observado == null) return LoginFallido("Inicie sesión nuevamente.");
+            try
+            {
+                return await _browserCoordinator.EjecutarAsync(async () =>
+                {
+                    await _coordinator.Semaphore.WaitAsync(ct);
+                    try
+                    {
+                        if (!ReferenceEquals(observado, _mfa) ||
+                            observado.ExpiraUtc <= DateTimeOffset.UtcNow ||
+                            _mfaGeneracion != _browserCoordinator.Generation ||
+                            !_sessionState.EsVersionActual(_mfaVersion) ||
+                            !await _browserCoordinator.ComprobarGeneracionAsync())
+                        {
+                            if (ReferenceEquals(observado, _mfa)) DescartarMfaLocal();
+                            return LoginFallido("El proceso de inicio de sesión cambió o expiró. Inicie nuevamente.");
+                        }
+                        if (preparar && !observado.RequiereEnrolamiento)
+                            return PendienteMfa("El autenticador ya está configurado.");
+
+                        using var client = CrearClienteAutenticacion();
+                        using var res = preparar
+                            ? await client.PostAsJsonAsync(RutaBase + "mfa/configurar",
+                                new MfaSolicitudDto { Credencial = observado.Credencial }, ct)
+                            : await client.PostAsJsonAsync(RutaBase + "mfa/verificar",
+                                new MfaCodigoDto { Credencial = observado.Credencial, Codigo = codigo }, ct);
+
+                        if (!res.IsSuccessStatusCode)
+                        {
+                            var error = await AuthHttpResponseReader.LeerErrorAsync(res, ct);
+                            if (error.Codigo == "MFA_CODIGO_INVALIDO" ||
+                                error.Codigo == AuthErrorCodes.LimiteSolicitudes)
+                                return PendienteMfa(error.Mensaje, error.Codigo, error.StatusCode);
+                            DescartarMfaLocal();
+                            return new LoginResultadoDto { Mensaje = error.Mensaje,
+                                Codigo = error.Codigo, StatusCode = error.StatusCode };
+                        }
+
+                        if (preparar)
+                        {
+                            var data = (await res.Content.ReadFromJsonAsync<RespuestaApi<MfaConfiguracionDto>>(
+                                _jsonOptions, ct))?.Data;
+                            if (data == null || data.ClaveManual.Length != 32 ||
+                                string.IsNullOrWhiteSpace(data.QrPngBase64) ||
+                                data.ExpiraUtc <= DateTimeOffset.UtcNow ||
+                                !ReferenceEquals(observado, _mfa) ||
+                                !_sessionState.EsVersionActual(_mfaVersion))
+                            {
+                                DescartarMfaLocal();
+                                return LoginFallido("No se pudo confirmar la configuración del autenticador.");
+                            }
+                            return PendienteMfa("Escanee el código QR y confirme.", configuracion: data);
+                        }
+
+                        var tokens = (await res.Content.ReadFromJsonAsync<RespuestaApi<TokenResponseDto>>(
+                            _jsonOptions, ct))?.Data;
+                        // El servidor pudo haber confirmado la sesión; si no podemos
+                        // comprobar esta respuesta, mantener el bloqueo de restauración.
+                        if (tokens == null || !ReferenceEquals(observado, _mfa) ||
+                            !Guid.TryParseExact(observado.Credencial.Substring(0, 32), "N", out var usuarioEsperado) ||
+                            !await _browserCoordinator.ComprobarGeneracionAsync() ||
+                            !_sessionState.IntentarEstablecerSesion(tokens, _mfaVersion, usuarioEsperado))
+                        {
+                            DescartarMfaLocal();
+                            return LoginFallido("No se pudo confirmar la sesión. Inicie nuevamente.");
+                        }
+
+                        DescartarMfaLocal();
+                        await _browserCoordinator.FinalizarCambioIdentidadAsync();
+                        await _logoutPending.LimpiarAsync();
+                        _coordinator.Restablecer();
+                        return new LoginResultadoDto
+                        {
+                            Exitoso = true, Tokens = tokens, StatusCode = (int)res.StatusCode,
+                            Mensaje = "Inicio de sesión exitoso."
+                        };
+                    }
+                    finally { _coordinator.Semaphore.Release(); }
+                });
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                if (ReferenceEquals(observado, _mfa)) DescartarMfaLocal();
+                throw;
+            }
+            catch (Exception ex) when (ex is JSException or HttpRequestException or
+                OperationCanceledException or JsonException)
+            {
+                // No repetir automáticamente una verificación cuyo commit pudo confirmarse.
+                if (ReferenceEquals(observado, _mfa)) DescartarMfaLocal();
+                if (_sessionState.TieneSesion)
+                    _sessionState.LimpiarSesion(EstadoSesionCliente.RevocacionPendiente);
+                return LoginFallido("No se pudo confirmar la operación. Inicie sesión nuevamente.");
             }
         }
 
@@ -838,6 +972,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         public async Task<ResultadoLogout> LogoutAsync(
             CancellationToken cancellationToken = default)
         {
+            DescartarMfaLocal();
             try
             {
                 return await _browserCoordinator.EjecutarAsync(
