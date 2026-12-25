@@ -61,6 +61,8 @@ namespace SGC.AntonioAnte.Infrastructure
 
             services.AddScoped<MfaTotpService>();
 
+            services.AddScoped<MfaDesafioService>();
+
             // 2. Configuración de ASP.NET Core Identity (Nuestras entidades personalizadas)
             services.AddIdentity<Usuario, Rol>(options =>
             {
