@@ -192,8 +192,10 @@ public static class SeguridadInicializacionCli
     {
         Console.WriteLine("Administración excepcional de cuentas privilegiadas.");
         Console.WriteLine("Requiere autorización institucional, doble revisión y expediente. No reemplaza la autenticación.");
-        Console.WriteLine("Operaciones: diagnostico, designar, retirar, desactivar, reactivar, revocar-sesiones.");
+        Console.WriteLine("Operaciones: diagnostico, designar, retirar, desactivar, reactivar, revocar-sesiones, depurar-claims-gis.");
         var seleccion = Leer("Operación");
+        if (seleccion == "depurar-claims-gis")
+            return await EjecutarDepuracionClaimsGisAsync(servicios, db, ct);
         var diagnostico = seleccion == "diagnostico";
         OperacionPrivilegiadaLocal? operacion = seleccion switch
         {
@@ -262,6 +264,40 @@ public static class SeguridadInicializacionCli
         Console.WriteLine(resultado.Cambio
             ? $"Operación confirmada. Sesiones revocadas: {resultado.SesionesRevocadas}."
             : "Sin cambios: el estado solicitado ya existe.");
+        return 0;
+    }
+
+    private static async Task<int> EjecutarDepuracionClaimsGisAsync(
+        IServiceProvider servicios, ApplicationDbContext db, CancellationToken ct)
+    {
+        Console.WriteLine("Depuración local de los cuatro claims GIS históricos de AdminSistemas:");
+        Console.WriteLine("VisorGIS.Lectura, VisorGIS.Creacion, VisorGIS.Edicion, VisorGIS.Eliminacion.");
+        Console.WriteLine("Si el catálogo difiere del conjunto revisado, no se realizará ningún cambio.");
+        Console.WriteLine("Se revocarán sesiones de los miembros de AdminSistemas y se invalidará su recuperación pendiente.");
+        Console.WriteLine("No se modifican membresías, roles, contraseñas, autenticadores ni permisos ordinarios.");
+        Console.WriteLine("Requiere respaldo verificado, autorización institucional, doble revisión y expediente.");
+        var expediente = Leer("Código de expediente (sin datos personales)");
+        Console.Write("Escriba DEPURAR CLAIMS GIS para confirmar: ");
+        if (!string.Equals(Console.ReadLine(), "DEPURAR CLAIMS GIS", StringComparison.Ordinal))
+        {
+            Console.WriteLine("Operación cancelada sin cambios.");
+            return 1;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (!await db.Database.CanConnectAsync(ct) ||
+            System.Linq.Enumerable.Any(await db.Database.GetPendingMigrationsAsync(ct)))
+            throw new InicializacionSeguridadException("Base inaccesible o migraciones pendientes. No se inició la operación.");
+
+        var servicio = new AdministracionPrivilegiadaLocal(
+            servicios.GetRequiredService<IAuthorizationTransactionExecutor>(),
+            servicios.GetRequiredService<IInvalidacionAutorizacionService>());
+
+        var resultado = await servicio.DepurarClaimsGisHistoricosAsync(expediente, ct);
+        Console.WriteLine(resultado.ClaimsRetirados == 0
+            ? "Sin cambios: no quedan claims históricos en los roles reservados."
+            : $"Depuración confirmada. Claims retirados: {resultado.ClaimsRetirados}. " +
+              $"Usuarios afectados: {resultado.UsuariosAfectados}. Sesiones revocadas: {resultado.SesionesRevocadas}.");
         return 0;
     }
 
