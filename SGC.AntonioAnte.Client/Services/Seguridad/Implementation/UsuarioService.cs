@@ -38,6 +38,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         public Task<OperacionResultadoDto> RegistrarFuncionarioAsync(CreateUsuarioDto dto) => EjecutarAsync(() => _http.PostAsJsonAsync(Ruta, dto));
         public Task<OperacionResultadoDto> AsignarPermisoAsync(Guid id, UserPermissionDto dto) => EjecutarAsync(() => _http.PostAsJsonAsync($"{Ruta}/{id:D}/permisos", dto));
         public Task<OperacionResultadoDto> ActualizarFuncionarioAsync(Guid id, UpdateUsuarioDto dto) => EjecutarAsync(() => _http.PutAsJsonAsync($"{Ruta}/{id:D}", dto));
+        public Task<OperacionResultadoDto> CorregirCorreoPendienteAsync(Guid id, CorregirCorreoPendienteDto dto)
+            => EjecutarAsync(() => _http.PutAsJsonAsync($"{Ruta}/{id:D}/correo-pendiente", dto));
         public Task<OperacionResultadoDto> CambiarEstadoFuncionarioAsync(Guid id, bool estadoActivo) => EjecutarAsync(() => _http.PutAsJsonAsync($"{Ruta}/{id:D}/cambiar-estado", new CambiarEstadoUsuarioDto { EstadoActivo = estadoActivo }));
         public Task<OperacionResultadoDto> SolicitarActivacionAsync(Guid id) => EjecutarAsync(() => _http.PostAsync($"{Ruta}/{id:D}/activacion", null));
         public Task<EstadoCorreoDto?> ConsultarMiCorreoAsync()

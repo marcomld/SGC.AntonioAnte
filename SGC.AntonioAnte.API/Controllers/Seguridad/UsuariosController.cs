@@ -49,7 +49,15 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         [HttpPut("{id:guid}")]
         [Authorize(Policy = Permissions.Usuarios.Edicion)]
         public async Task<IActionResult> Actualizar(Guid id, [FromBody] UpdateUsuarioDto dto, CancellationToken ct)
-            => Responder(await _mediator.Send(new UpdateUsuarioCommand(id, dto.Nombres, dto.Apellidos, dto.Email, dto.DepartamentoId), ct));
+            => Responder(await _mediator.Send(new UpdateUsuarioCommand(id, dto.Nombres, dto.Apellidos, dto.DepartamentoId), ct));
+        [HttpPut("{id:guid}/correo-pendiente")]
+        [Authorize(Roles = "SuperAdmin")]
+        [Authorize(Policy = Permissions.Usuarios.CambiarCorreo)]
+        [EnableRateLimiting("PasswordRecovery")]
+        public async Task<IActionResult> CorregirCorreoPendiente(Guid id, [FromBody] CorregirCorreoPendienteDto dto, CancellationToken ct)
+            => Responder(await _mediator.Send(new CorregirCorreoPendienteCommand(
+                id, dto.CorreoEsperado, dto.NuevoCorreo, dto.Motivo), ct));
+
         [HttpPut("{id:guid}/cambiar-estado")]
         public async Task<IActionResult> CambiarEstado(Guid id, [FromBody] CambiarEstadoUsuarioDto dto, CancellationToken ct)
         {

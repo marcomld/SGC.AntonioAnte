@@ -24,7 +24,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         Guid Id,
         string Nombres,
         string Apellidos,
-        string Email,
         Guid? DepartamentoId
     ) : IRequest<OperacionResultadoDto>;
 
@@ -57,15 +56,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 .MaximumLength(150)
                 .WithMessage(
                     "Los apellidos no pueden exceder los 150 caracteres.");
-
-            RuleFor(x => x.Email)
-                .NotEmpty()
-                .WithMessage(
-                    "El correo electrónico es obligatorio.")
-                .EmailAddress()
-                .WithMessage(
-                    "El formato del correo electrónico no es válido.")
-                .MaximumLength(256);
 
             RuleFor(x => x.DepartamentoId)
                 .Must(x => x.HasValue && x.Value != Guid.Empty)
@@ -169,14 +159,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     var apellidos = request.Apellidos.Trim();
 
-                    var email = request.Email.Trim();
-
-                    var emailNormalizado =
-                        userManager.NormalizeEmail(email);
-
-                    var emailAnteriorNormalizado =
-                        userManager.NormalizeEmail(usuario.Email);
-
                     // =====================================
                     // 4. DETECTAR CAMBIOS
                     // =====================================
@@ -187,12 +169,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     var cambioApellidos =
                         usuario.Apellidos != apellidos;
 
-                    var cambioEmail =
-                        !string.Equals(
-                            emailAnteriorNormalizado,
-                            emailNormalizado,
-                            StringComparison.Ordinal);
-
                     var cambioDepartamento =
                         usuario.DepartamentoId !=
                             request.DepartamentoId;
@@ -201,12 +177,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     if (cambioDepartamento)
                         await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actorAdministrativo, Permissions.Usuarios.CambiarDepartamento);
 
-                    if (cambioEmail)
-                        await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actorAdministrativo, Permissions.Usuarios.CambiarCorreo);
-
                     if (!cambioNombres &&
                         !cambioApellidos &&
-                        !cambioEmail &&
                         !cambioDepartamento)
                     {
                         return OperacionResultadoDto.Exito(
@@ -215,43 +187,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     }
 
                     // =====================================
-                    // 5. VALIDAR CAMBIO DE CORREO
-                    // =====================================
-
-                    if (cambioEmail)
-                    {
-                        var actor = await userManager
-                            .FindByIdAsync(
-                                actorId.Value.ToString());
-
-                        if (actor == null ||
-                            !actor.EstadoActivo ||
-                            !await userManager.IsInRoleAsync(
-                                actor,
-                                "SuperAdmin"))
-                        {
-                            throw new AuthException(
-                                AuthErrorCodes.AccesoDenegado,
-                                "No posee autorización para modificar " +
-                                "el correo de recuperación.",
-                                403);
-                        }
-
-                        var usuarioConCorreo =
-                            await userManager
-                                .FindByEmailAsync(email);
-
-                        if (usuarioConCorreo != null &&
-                            usuarioConCorreo.Id != usuario.Id)
-                        {
-                            return OperacionResultadoDto.Fallo(
-                                "El correo electrónico ya se " +
-                                "encuentra registrado.");
-                        }
-                    }
-
-                    // =====================================
-                    // 6. VALIDAR DEPARTAMENTO
+                    // 5. VALIDAR DEPARTAMENTO
                     // =====================================
 
                     Departamento? departamentoObj = null;
@@ -282,20 +218,11 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     }
 
                     // =====================================
-                    // 7. ASIGNAR VALORES
+                    // 6. ASIGNAR VALORES
                     // =====================================
 
                     usuario.Nombres = nombres;
                     usuario.Apellidos = apellidos;
-
-                    if (cambioEmail)
-                    {
-                        usuario.Email = email;
-
-                        // Un correo diferente no debe conservar
-                        // la confirmación del correo anterior.
-                        usuario.EmailConfirmed = false;
-                    }
 
                     if (cambioDepartamento)
                     {
@@ -307,11 +234,11 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     }
 
                     // =====================================
-                    // 8. PREPARAR REVOCACIONES
+                    // 7. PREPARAR REVOCACIONES
                     // =====================================
 
                     var requiereRevocacion =
-                        cambioEmail || cambioDepartamento;
+                        cambioDepartamento;
 
                     var sesionesRevocadas = 0;
 
@@ -321,10 +248,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                     if (requiereRevocacion)
                     {
-                        var motivo = cambioEmail
-                            ? MotivosRevocacionSesion.CambioCorreo
-                            : MotivosRevocacionSesion
-                                .CambioDepartamento;
+                        var motivo = MotivosRevocacionSesion.CambioDepartamento;
 
                         sesionesRevocadas =
                             await _revocacionService
@@ -374,7 +298,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     }
 
                     // =====================================
-                    // 9. ACTUALIZAR MEDIANTE IDENTITY
+                    // 8. ACTUALIZAR MEDIANTE IDENTITY
                     // =====================================
 
                     IdentityResult resultado;
@@ -408,8 +332,6 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                         usuario.Id,
                         new
                         {
-                            CambioEmail = cambioEmail,
-
                             CambioDepartamento =
                                 cambioDepartamento,
 

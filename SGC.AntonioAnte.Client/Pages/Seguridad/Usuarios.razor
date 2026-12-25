@@ -216,6 +216,14 @@
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
                                         }
+                                        @if (PuedeCorregirCorreo(funcionario))
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-warning rounded-2 btn-action"
+                                                    title="Corregir correo antes de la activación" aria-label="Corregir correo antes de la activación"
+                                                    disabled="@corrigiendoCorreo" @onclick="() => AbrirCorreccionCorreo(funcionario)">
+                                                <i class="bi bi-envelope-exclamation" aria-hidden="true"></i>
+                                            </button>
+                                        }
                                         @if (accesos.Administrar(Permissions.Usuarios.ConsultarPermisos) && !EsProtegido(funcionario))
                                         {
                                             <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Consultar permisos del funcionario" disabled="@(EsProtegido(funcionario) || guardandoPermisos)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
@@ -582,9 +590,8 @@
                         </div>
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!accesos.Principal(Permissions.Usuarios.CambiarCorreo) || procesandoModalEditar)" />
-                            <label for="txtEditEmail">Correo Institucional</label>
-                            <ValidationMessage For="@(() => modeloEdicion.Email)" class="text-danger small mt-1" />
+                            <input id="txtEditEmail" class="form-control" value="@usuarioEditando.Email" placeholder="Email" readonly />
+                            <label for="txtEditEmail">Correo institucional (solo lectura)</label>
                         </div>
 
                         <div class="form-floating mb-4">
@@ -656,6 +663,51 @@
                         </button>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (usuarioCorreoPendiente is { } cuentaCorreo)
+{
+    <div class="modal show d-block backdrop-blur" tabindex="-1" role="dialog" aria-modal="true"
+         aria-labelledby="titulo-correccion-correo" @onkeydown="TeclaCorreccionCorreo" style="z-index:1080;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow-lg">
+                <div class="modal-header">
+                    <h2 id="titulo-correccion-correo" class="h5 fw-bold mb-0">
+                        <i class="bi bi-envelope-exclamation text-warning me-2"></i>Corregir correo institucional
+                    </h2>
+                    <button type="button" class="btn-close" aria-label="Cerrar" @onclick="CerrarCorreccionCorreo" disabled="@corrigiendoCorreo"></button>
+                </div>
+                <EditForm Model="@modeloCorreoPendiente" OnValidSubmit="GuardarCorreccionCorreo">
+                    <DataAnnotationsValidator />
+                    <div class="modal-body">
+                        <div class="fw-semibold">@cuentaCorreo.Nombres @cuentaCorreo.Apellidos</div>
+                        <div class="small text-muted mb-3">Correo actual: @cuentaCorreo.Email</div>
+                        <label for="nuevoCorreoPendiente" class="form-label">Nuevo correo institucional</label>
+                        <InputText id="nuevoCorreoPendiente" type="email" class="form-control" @bind-Value="modeloCorreoPendiente.NuevoCorreo" disabled="@corrigiendoCorreo" />
+                        <ValidationMessage For="@(() => modeloCorreoPendiente.NuevoCorreo)" />
+                        <label for="motivoCorreoPendiente" class="form-label mt-3">Motivo de la corrección</label>
+                        <InputSelect id="motivoCorreoPendiente" class="form-select" @bind-Value="modeloCorreoPendiente.Motivo" disabled="@corrigiendoCorreo">
+                            <option value="">Seleccione un motivo</option>
+                            <option value="@MotivosCorreccionCorreo.ErrorDigitacion">Error de digitación</option>
+                            <option value="@MotivosCorreccionCorreo.BuzonIncorrecto">Buzón institucional incorrecto</option>
+                        </InputSelect>
+                        <ValidationMessage For="@(() => modeloCorreoPendiente.Motivo)" />
+                        <div class="alert alert-warning small mt-3 mb-0">
+                            Confirme el buzón con el funcionario o la unidad de Sistemas. Se invalidará el enlace anterior y deberá solicitar un nuevo enlace de activación.
+                        </div>
+                        @if (!string.IsNullOrEmpty(errorCorreccionCorreo))
+                        {
+                            <div class="alert alert-danger mt-3 mb-0" role="alert">@errorCorreccionCorreo</div>
+                        }
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-light" @onclick="CerrarCorreccionCorreo" disabled="@corrigiendoCorreo" @ref="cancelarCorreccionCorreo">Cancelar</button>
+                        <button type="submit" class="btn btn-warning" disabled="@corrigiendoCorreo">@(corrigiendoCorreo ? "Guardando…" : "Confirmar corrección")</button>
+                    </div>
+                </EditForm>
             </div>
         </div>
     </div>
@@ -857,6 +909,12 @@
     private CancellationTokenSource? toastCts;
 
     // Estado Modales
+    private UsuarioResponseDto? usuarioCorreoPendiente;
+    private CorregirCorreoPendienteDto modeloCorreoPendiente = new();
+    private bool corrigiendoCorreo, enfocarCorreccionCorreo;
+    private string errorCorreccionCorreo = string.Empty;
+    private ElementReference cancelarCorreccionCorreo;
+
     private UsuarioResponseDto? destinatario;
     private bool enviandoCorreo, solicitudAceptada, enfocarDialogo;
     private string mensajeEnvio = string.Empty;
@@ -1182,6 +1240,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (enfocarCorreccionCorreo && usuarioCorreoPendiente != null)
+        {
+            enfocarCorreccionCorreo = false;
+            await cancelarCorreccionCorreo.FocusAsync();
+        }
         if (!enfocarDialogo || destinatario == null) return;
         enfocarDialogo = false;
         await cerrarEnvio.FocusAsync();
@@ -1220,6 +1283,66 @@
         finally { enviandoCorreo = false; }
     }
 
+    private bool PuedeCorregirCorreo(UsuarioResponseDto u) =>
+        accesos.Principal(Permissions.Usuarios.CambiarCorreo) &&
+        u.Id != accesos.UsuarioId && !EsProtegido(u) && u.EstadoActivo &&
+        !u.EmailConfirmed && !u.TienePassword;
+
+    private void AbrirCorreccionCorreo(UsuarioResponseDto u)
+    {
+        if (!PuedeCorregirCorreo(u) || corrigiendoCorreo) return;
+        usuarioCorreoPendiente = u;
+        modeloCorreoPendiente = new CorregirCorreoPendienteDto { CorreoEsperado = u.Email };
+        errorCorreccionCorreo = string.Empty;
+        enfocarCorreccionCorreo = true;
+    }
+
+    private void CerrarCorreccionCorreo()
+    {
+        if (corrigiendoCorreo) return;
+        usuarioCorreoPendiente = null;
+        modeloCorreoPendiente = new();
+        errorCorreccionCorreo = string.Empty;
+        enfocarCorreccionCorreo = false;
+    }
+
+    private void TeclaCorreccionCorreo(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CerrarCorreccionCorreo();
+    }
+
+    private async Task GuardarCorreccionCorreo()
+    {
+        if (corrigiendoCorreo || usuarioCorreoPendiente == null) return;
+        corrigiendoCorreo = true;
+        errorCorreccionCorreo = string.Empty;
+        try
+        {
+            await ActualizarAccesosAsync();
+            var u = usuarioCorreoPendiente;
+            if (u == null || !PuedeCorregirCorreo(u))
+            {
+                errorCorreccionCorreo = "No está autorizado para realizar esta corrección.";
+                return;
+            }
+            var resultado = await UsuarioService.CorregirCorreoPendienteAsync(u.Id, modeloCorreoPendiente);
+            if (!resultado.Exitoso)
+            {
+                errorCorreccionCorreo = resultado.Mensaje;
+                return;
+            }
+            usuarioCorreoPendiente = null;
+            modeloCorreoPendiente = new();
+            await CargarNominaUsuariosPaginada();
+            await MostrarToast(resultado.Mensaje, true);
+        }
+        catch (Exception)
+        {
+            errorCorreccionCorreo = "No se pudo confirmar la corrección. Consulte el listado antes de repetirla.";
+        }
+        finally { corrigiendoCorreo = false; }
+    }
+
     // --- MÉTODOS EDICIÓN FUNCIONARIO ---
     private void AbrirModalEditar(UsuarioResponseDto funcionario)
     {
@@ -1230,7 +1353,6 @@
         {
             Nombres = funcionario.Nombres,
             Apellidos = funcionario.Apellidos,
-            Email = funcionario.Email,
             DepartamentoId = funcionario.DepartamentoId
         };
     }
@@ -1248,10 +1370,8 @@
         await ActualizarAccesosAsync();
         if (usuarioEditando == null || procesandoModalEditar || EsProtegido(usuarioEditando) ||
             !accesos.Administrar(Permissions.Usuarios.Edicion)) return;
-        if ((!accesos.Principal(Permissions.Usuarios.CambiarCorreo) &&
-             modeloEdicion.Email != usuarioEditando.Email) ||
-            (!accesos.Administrar(Permissions.Usuarios.CambiarDepartamento) &&
-             modeloEdicion.DepartamentoId != usuarioEditando.DepartamentoId))
+        if (!accesos.Administrar(Permissions.Usuarios.CambiarDepartamento) &&
+            modeloEdicion.DepartamentoId != usuarioEditando.DepartamentoId)
         {
             modalEditarErrorMensaje = "No tiene permiso para modificar alguno de los campos.";
             return;

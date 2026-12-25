@@ -10,6 +10,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Contracts
         Task<OperacionResultadoDto> RegistrarFuncionarioAsync(CreateUsuarioDto nuevoUsuario);
         Task<OperacionResultadoDto> AsignarPermisoAsync(Guid id, UserPermissionDto permisoDto);
         Task<OperacionResultadoDto> ActualizarFuncionarioAsync(Guid id, UpdateUsuarioDto usuarioDto);
+        Task<OperacionResultadoDto> CorregirCorreoPendienteAsync(Guid id, CorregirCorreoPendienteDto dto);
         Task<OperacionResultadoDto> CambiarEstadoFuncionarioAsync(Guid id, bool estadoActivo);
         Task<EstadoCorreoDto?> ConsultarMiCorreoAsync();
         Task<OperacionResultadoDto> SolicitarVerificacionCorreoAsync(Guid id);
