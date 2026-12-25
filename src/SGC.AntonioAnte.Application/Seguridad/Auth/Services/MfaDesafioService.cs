@@ -31,7 +31,7 @@ public sealed class MfaDesafioService
 
     private sealed record Estado(int Version, Guid Id, string HashCredencial,
         string HashVinculo, string Sello, DateTimeOffset ExpiraUtc,
-        bool Enrolar, bool Recordarme, bool RecuperacionExcepcional = false)
+        bool Enrolar, bool Recordarme, bool RecuperacionExcepcional = false, bool RecuperacionPrivilegiadaLocal = false)
     {
         public override string ToString() => nameof(Estado);
     }
@@ -84,7 +84,7 @@ public sealed class MfaDesafioService
     private const string NombreRecuperacion = "RecuperacionExcepcional.v1";
     private static readonly TimeSpan VigenciaRecuperacion = TimeSpan.FromMinutes(15);
     private sealed record Autorizacion(int Version, string HashCodigo, string Sello, string Correo,
-        DateTimeOffset EmitidaUtc, DateTimeOffset ExpiraUtc, int Fallos)
+        DateTimeOffset EmitidaUtc, DateTimeOffset ExpiraUtc, int Fallos, bool PrivilegiadaLocal = false)
     {
         public override string ToString() => nameof(Autorizacion);
     }
@@ -93,7 +93,14 @@ public sealed class MfaDesafioService
         _protector.CreateProtector("RecuperacionExcepcional.v1").CreateProtector(id.ToString("D"));
 
     // Solo desde la transacción administrativa exclusiva, tras reautenticar al actor.
-    internal async Task ExigirDestinoRecuperableAsync(UserManager<Usuario> manager, Usuario u, CancellationToken ct)
+    internal Task ExigirDestinoRecuperableAsync(UserManager<Usuario> manager, Usuario u, CancellationToken ct) =>
+        ExigirDestinoRecuperableSegunOrigenAsync(manager, u, false, ct);
+
+    internal Task ExigirDestinoPrivilegiadoLocalAsync(UserManager<Usuario> manager, Usuario u, CancellationToken ct) =>
+        ExigirDestinoRecuperableSegunOrigenAsync(manager, u, true, ct);
+
+    private async Task ExigirDestinoRecuperableSegunOrigenAsync(UserManager<Usuario> manager, Usuario u,
+        bool privilegiadaLocal, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         // No responder 401 por una cuenta DESTINO no elegible: el actor administrativo
@@ -101,7 +108,7 @@ public sealed class MfaDesafioService
         if (u.Id == Guid.Empty || !u.EstadoActivo || !u.EmailConfirmed ||
             string.IsNullOrWhiteSpace(u.Email) || string.IsNullOrWhiteSpace(u.SecurityStamp) ||
             !await manager.HasPasswordAsync(u) || await manager.IsLockedOutAsync(u) ||
-            await manager.IsInRoleAsync(u, "SuperAdmin") || await manager.IsInRoleAsync(u, "AdminSistemas") ||
+            (await manager.IsInRoleAsync(u, "SuperAdmin") || await manager.IsInRoleAsync(u, "AdminSistemas")) != privilegiadaLocal ||
             await _totp.ConsultarEstadoAsync(manager, u, ct) != EstadoTotpCuenta.Activo)
             throw new AuthException(AuthErrorCodes.AccesoDenegado, "Esta cuenta requiere otro procedimiento de recuperación.", 403);
     }
@@ -113,13 +120,20 @@ public sealed class MfaDesafioService
             throw new AuthException(AuthErrorCodes.LimiteSolicitudes, "Espere dos minutos antes de emitir otra autorización.", 429);
     }
 
-    internal async Task<string> EmitirRecuperacionAsync(UserManager<Usuario> manager, Usuario u)
+    internal Task<string> EmitirRecuperacionAsync(UserManager<Usuario> manager, Usuario u, CancellationToken ct = default) =>
+        EmitirRecuperacionSegunOrigenAsync(manager, u, false, ct);
+
+    internal Task<string> EmitirRecuperacionPrivilegiadaLocalAsync(UserManager<Usuario> manager, Usuario u, CancellationToken ct = default) =>
+        EmitirRecuperacionSegunOrigenAsync(manager, u, true, ct);
+
+    private async Task<string> EmitirRecuperacionSegunOrigenAsync(UserManager<Usuario> manager, Usuario u, bool privilegiadaLocal, CancellationToken ct)
     {
         // Llamar DESPUÉS de rotar el sello de la cuenta.
+        await ExigirDestinoRecuperableSegunOrigenAsync(manager, u, privilegiadaLocal, ct);
         var codigo = NuevoSecreto();
         var ahora = DateTimeOffset.UtcNow;
         var estado = new Autorizacion(1, Hash(codigo), u.SecurityStamp!, u.Email!, ahora,
-            ahora.Add(VigenciaRecuperacion), 0);
+            ahora.Add(VigenciaRecuperacion), 0, privilegiadaLocal);
         await GuardarRecuperacionAsync(manager, u, estado);
         return codigo;
     }
@@ -160,13 +174,13 @@ public sealed class MfaDesafioService
     {
         var e = await LeerAutorizadoAsync(manager, usuario, credencial, vinculo);
         if (e.Enrolar || e.RecuperacionExcepcional) throw DesafioInvalido();
-        await ExigirDestinoRecuperableAsync(manager, usuario, ct);
         var r = await LeerRecuperacionAsync(manager, usuario);
         var ahora = DateTimeOffset.UtcNow;
         if (r == null || r.ExpiraUtc <= ahora || r.Fallos >= 5 ||
             !string.Equals(r.Sello, usuario.SecurityStamp, StringComparison.Ordinal) ||
             !string.Equals(r.Correo, usuario.Email, StringComparison.Ordinal))
             return null;
+        await ExigirDestinoRecuperableSegunOrigenAsync(manager, usuario, r.PrivilegiadaLocal, ct);
         if (!EsSecretoValido(codigo) || !Coincide(r.HashCodigo, codigo))
         {
             await GuardarRecuperacionAsync(manager, usuario, r with { Fallos = r.Fallos + 1 });
@@ -174,7 +188,7 @@ public sealed class MfaDesafioService
             return null;
         }
         var expira = e.ExpiraUtc < r.ExpiraUtc ? e.ExpiraUtc : r.ExpiraUtc;
-        var nuevo = e with { RecuperacionExcepcional = true, ExpiraUtc = expira };
+        var nuevo = e with { RecuperacionExcepcional = true, RecuperacionPrivilegiadaLocal = r.PrivilegiadaLocal, ExpiraUtc = expira };
         var configuracion = await _totp.PrepararCambioAsync(db, manager, usuario, e.Id, Prueba(usuario, nuevo), ct);
         await EliminarRecuperacionAsync(manager, usuario);
         ExigirIdentity(await manager.SetAuthenticationTokenAsync(usuario, Proveedor, Nombre,
@@ -204,7 +218,7 @@ public sealed class MfaDesafioService
         if ((estado.Enrolar || estado.RecuperacionExcepcional) && usarCodigoRecuperacion)
             throw new AuthException("MFA_CODIGO_INVALIDO", "Confirme primero el autenticador.", 400);
         if (estado.RecuperacionExcepcional)
-            await ExigirDestinoRecuperableAsync(manager, usuario, ct);
+            await ExigirDestinoRecuperableSegunOrigenAsync(manager, usuario, estado.RecuperacionPrivilegiadaLocal, ct);
         var resultado = estado.RecuperacionExcepcional
             ? await _totp.ConfirmarCambioAsync(db, manager, usuario, estado.Id, estado.Id, codigo ?? string.Empty, _recuperacion, ct)
             : estado.Enrolar

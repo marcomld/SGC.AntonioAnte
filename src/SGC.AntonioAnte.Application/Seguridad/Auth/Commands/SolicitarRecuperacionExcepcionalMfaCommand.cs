@@ -29,13 +29,13 @@ public sealed class SolicitarRecuperacionExcepcionalMfaValidator : AbstractValid
 {
     public SolicitarRecuperacionExcepcionalMfaValidator()
     {
-        RuleFor(x => x.Id).NotEmpty();
-        RuleFor(x => x.CorreoEsperado).NotEmpty().MaximumLength(256).EmailAddress();
-        RuleFor(x => x.Motivo).NotEmpty().Matches(@"\A(PERDIDA_DISPOSITIVO|ROBO_DISPOSITIVO|SIN_ACCESO_AUTENTICADOR)\z");
-        RuleFor(x => x.Referencia).NotEmpty().Matches(@"\A[A-Za-z0-9][A-Za-z0-9/_-]{3,39}\z");
-        RuleFor(x => x.IdentidadVerificada).Equal(true);
-        RuleFor(x => x.Password).NotEmpty().MaximumLength(256);
-        RuleFor(x => x.Codigo).NotEmpty().Matches(@"\A[0-9]{6}\z");
+        RuleFor(x => x.Id).NotEmpty().WithMessage("El funcionario es obligatorio.");
+        RuleFor(x => x.CorreoEsperado).NotEmpty().WithMessage("El correo es obligatorio.").MaximumLength(256).WithMessage("El correo no puede exceder 256 caracteres.").EmailAddress().WithMessage("El correo no tiene un formato válido.");
+        RuleFor(x => x.Motivo).NotEmpty().WithMessage("Selecciona un motivo.").Matches(@"\A(PERDIDA_DISPOSITIVO|ROBO_DISPOSITIVO|SIN_ACCESO_AUTENTICADOR)\z").WithMessage("Selecciona un motivo válido.");
+        RuleFor(x => x.Referencia).NotEmpty().WithMessage("La referencia es obligatoria.").Matches(@"\A[A-Za-z0-9][A-Za-z0-9/_-]{3,39}\z").WithMessage("Ingresa una referencia válida de 4 a 40 caracteres.");
+        RuleFor(x => x.IdentidadVerificada).Equal(true).WithMessage("Debes confirmar la verificación de identidad del titular.");
+        RuleFor(x => x.Password).NotEmpty().WithMessage("Ingresa tu contraseña actual.").MaximumLength(256).WithMessage("La contraseña no puede exceder 256 caracteres.");
+        RuleFor(x => x.Codigo).NotEmpty().WithMessage("Ingresa el código de tu autenticador.").Matches(@"\A[0-9]{6}\z").WithMessage("El código debe contener exactamente seis dígitos.");
     }
 }
 
@@ -114,7 +114,7 @@ public sealed class SolicitarRecuperacionExcepcionalMfaHandler :
             await _totp.EliminarCambioAsync(manager, u);
             await _invalidacion.PrepararInvalidacionAsync(db, manager, u,
                 MotivosRevocacionSesion.MfaRecuperacionExcepcional, token);
-            var codigo = await _desafios.EmitirRecuperacionAsync(manager, u);
+            var codigo = await _desafios.EmitirRecuperacionAsync(manager, u, token);
             Auditar(db, actor.Id, u.Id, AuditActions.MfaRecuperacionExcepcionalSolicitada,
                 $"Identidad verificada por el operador; motivo: {request.Motivo}; referencia: {request.Referencia}.");
             return new Emision(200, u.Email, codigo);
@@ -126,7 +126,7 @@ public sealed class SolicitarRecuperacionExcepcionalMfaHandler :
         if (res.Estado == 429)
             throw new AuthException("MFA_INTENTOS_AGOTADOS", "Intente más tarde.", 429);
         if (res.Estado != 200 || res.Email == null || res.Codigo == null)
-            throw new AuthException("MFA_CODIGO_INVALIDO", "La reautenticación no fue aceptada. Espere al siguiente código si corresponde.", 400);
+            throw new AuthException("MFA_CODIGO_INVALIDO", "No se pudo confirmar tu identidad. Revisa tu contraseña actual y utiliza un código nuevo de tu autenticador.", 400);
 
         // SMTP fuera de la transacción. El código es base64url y no se inserta en una URL.
         // Si no se confirma entrega, no se revierte lo ya comprometido ni se revela el código.

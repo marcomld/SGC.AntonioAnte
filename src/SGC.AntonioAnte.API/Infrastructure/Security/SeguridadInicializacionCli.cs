@@ -3,11 +3,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using SGC.AntonioAnte.Application.Common.Exceptions;
+using SGC.AntonioAnte.Application.Common.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Services;
 using SGC.AntonioAnte.Infrastructure.Persistence;
 using SGC.AntonioAnte.Infrastructure.Persistence.Seeders;
 using SGC.AntonioAnte.Infrastructure.Services.Seguridad;
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -21,6 +23,7 @@ public static class SeguridadInicializacionCli
     private const string Roles = "roles";
     private const string PrimerSuperAdmin = "primer-superadmin";
     private const string AdministracionExcepcional = "administracion-excepcional";
+    private const string RecuperacionMfaLocal = "recuperar-mfa-privilegiado";
 
     // Retirar la opción de operación de los argumentos de configuración del host.
     // Una opción mal escrita no debe terminar arrancando inadvertidamente la API.
@@ -35,7 +38,7 @@ public static class SeguridadInicializacionCli
                 host.Add(arg);
                 continue;
             }
-            if (modo != null || (arg != Opcion + "=" + Roles && arg != Opcion + "=" + PrimerSuperAdmin && arg != Opcion + "=" + AdministracionExcepcional))
+            if (modo != null || (arg != Opcion + "=" + Roles && arg != Opcion + "=" + PrimerSuperAdmin && arg != Opcion + "=" + AdministracionExcepcional && arg != Opcion + "=" + RecuperacionMfaLocal))
                 throw new ArgumentException("Modo de inicialización incorrecto o duplicado.");
             modo = arg.Substring(Opcion.Length + 1);
         }
@@ -46,7 +49,7 @@ public static class SeguridadInicializacionCli
     // No abre puertos HTTP. No aceptar instrucciones por configuración o peticiones web.
     public static async Task<int> EjecutarAsync(WebApplication app, string modo)
     {
-        if (modo != Roles && modo != PrimerSuperAdmin && modo != AdministracionExcepcional)
+        if (modo != Roles && modo != PrimerSuperAdmin && modo != AdministracionExcepcional && modo != RecuperacionMfaLocal)
             return 1;
 
         if (Console.IsInputRedirected || Console.IsOutputRedirected)
@@ -73,6 +76,12 @@ public static class SeguridadInicializacionCli
             Console.CancelKeyPress += cancelar;
             if (modo == AdministracionExcepcional)
                 return await EjecutarAdministracionExcepcionalAsync(scope.ServiceProvider, db, cancellation.Token);
+
+            if (modo == RecuperacionMfaLocal)
+            {
+                ExigirConfiguracionCorreo(app.Configuration);
+                return await EjecutarRecuperacionMfaLocalAsync(scope.ServiceProvider, db, cancellation.Token);
+            }
 
             DatosPrimerSuperAdmin? datos = null;
             if (modo == PrimerSuperAdmin)
@@ -254,6 +263,57 @@ public static class SeguridadInicializacionCli
             ? $"Operación confirmada. Sesiones revocadas: {resultado.SesionesRevocadas}."
             : "Sin cambios: el estado solicitado ya existe.");
         return 0;
+    }
+
+    private static async Task<int> EjecutarRecuperacionMfaLocalAsync(
+        IServiceProvider servicios, ApplicationDbContext db, CancellationToken ct)
+    {
+        Console.WriteLine("Recuperación excepcional MFA: cuentas SuperAdmin y AdminSistemas.");
+        Console.WriteLine("Solo con autorización institucional, doble revisión y expediente aprobado.");
+        Console.WriteLine("Compruebe personalmente la identidad del titular y su correo registrado.");
+        Console.WriteLine("No solicite su contraseña ni sus códigos. El titular se autenticará en el cliente.");
+        if (!Guid.TryParseExact(Leer("GUID del funcionario"), "D", out var id) || id == Guid.Empty ||
+            !Guid.TryParseExact(Leer("Repita el GUID"), "D", out var repetido) || id != repetido)
+            throw new InicializacionSeguridadException("Los identificadores no coinciden o son inválidos.");
+
+        var correo = Leer("Correo institucional registrado (exacto; no se modificará)");
+        var motivo = Leer("Motivo (PERDIDA_DISPOSITIVO, ROBO_DISPOSITIVO o SIN_ACCESO_AUTENTICADOR)");
+        var expediente = Leer("Referencia del expediente (4 a 40 caracteres, sin datos personales)");
+        Console.WriteLine($"Destino: {id:D}. Se revocarán sus sesiones. El autenticador actual seguirá activo hasta confirmar el nuevo.");
+        Console.WriteLine("Se enviará una autorización únicamente al correo verificado de la cuenta.");
+        Console.Write("Escriba AUTORIZAR RECUPERACION para confirmar: ");
+        if (!string.Equals(Console.ReadLine(), "AUTORIZAR RECUPERACION", StringComparison.Ordinal))
+        {
+            Console.WriteLine("Operación cancelada sin cambios.");
+            return 1;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (!await db.Database.CanConnectAsync(ct) ||
+            System.Linq.Enumerable.Any(await db.Database.GetPendingMigrationsAsync(ct)))
+            throw new InicializacionSeguridadException("Base inaccesible o migraciones pendientes. No se inició la operación.");
+
+        var servicio = new RecuperacionMfaPrivilegiadaLocal(
+            servicios.GetRequiredService<IAuthorizationTransactionExecutor>(),
+            servicios.GetRequiredService<IInvalidacionAutorizacionService>(),
+            servicios.GetRequiredService<MfaDesafioService>(),
+            servicios.GetRequiredService<MfaTotpService>(),
+            servicios.GetRequiredService<IEmailService>());
+
+        try
+        {
+            var enviado = await servicio.EmitirAsync(id, correo, motivo, expediente, ct);
+            Console.WriteLine(enviado
+                ? "Autorización emitida. SMTP aceptó el envío; tiene 15 minutos de vigencia."
+                : "Autorización emitida y sesiones revocadas, pero el envío no fue confirmado. Consulte al titular antes de repetir.");
+            return enviado ? 0 : 2;
+        }
+        catch (AuthException ex) when (ex.Codigo == AuthErrorCodes.AccesoDenegado || ex.Codigo == AuthErrorCodes.ValidacionFallida ||
+            ex.Codigo == AuthErrorCodes.ConflictoConcurrencia || ex.Codigo == AuthErrorCodes.LimiteSolicitudes)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
     }
 
     private static string Leer(string etiqueta)
