@@ -1,0 +1,340 @@
+@page "/seguridad/mi-perfil"
+@using System
+@using System.Net.Http.Json
+@using System.Threading
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Authorization
+@using SGC.AntonioAnte.Client.Infrastructure.Http
+@using SGC.AntonioAnte.Client.Infrastructure.Security
+@using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
+@attribute [Authorize]
+@implements IDisposable
+@inject HttpClient Api
+@inject IAuthService AuthService
+@inject AuthSessionState SessionState
+@inject LogoutPendingState LogoutPending
+@inject PasswordRecoveryState RecoveryState
+@inject NavigationManager Navigation
+
+<PageTitle>Mi perfil | SGC Antonio Ante</PageTitle>
+<section class="perfil py-4">
+    <h1 class="h3 fw-bold mb-1">Mi perfil</h1>
+    <p class="text-muted mb-4">Información institucional y seguridad de tu cuenta.</p>
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <div class="alert alert-warning" role="alert">@error</div>
+    }
+    @if (cargando)
+    {
+        <p role="status"><span class="spinner-border spinner-border-sm me-2"></span>Consultando perfil...</p>
+    }
+    else if (perfil == null)
+    {
+        <button class="btn btn-outline-primary" @onclick="CargarAsync" disabled="@ocupado">Volver a consultar</button>
+    }
+    else
+    {
+        <div class="row g-4">
+            <div class="col-lg-5">
+                <div class="card border-0 shadow-sm perfil-card h-100">
+                    <div class="card-body p-4">
+                        <div class="d-flex align-items-center gap-3 mb-4">
+                            <div class="perfil-avatar" aria-hidden="true"><i class="bi bi-person-fill"></i></div>
+                            <div class="min-width-0">
+                                <h2 class="h5 fw-bold mb-1 text-break">@perfil.Nombres @perfil.Apellidos</h2>
+                                <span class="text-muted small">Funcionario municipal</span>
+                            </div>
+                        </div>
+                        <dl class="mb-0">
+                            <dt>Identificación</dt><dd>@perfil.Identificacion</dd>
+                            <dt>Correo institucional</dt><dd class="text-break">@perfil.Email
+                                @if (perfil.CorreoConfirmado) { <span class="badge bg-success ms-1">Verificado</span> }
+                            </dd>
+                            <dt>Departamento</dt><dd>@(perfil.Departamento ?? "Sin departamento asignado")</dd>
+                            <dt>Roles</dt><dd class="mb-0">
+                                @foreach (var rol in perfil.Roles)
+                                {
+                                    <span class="badge text-bg-light border me-1 mb-1">@rol</span>
+                                }
+                            </dd>
+                        </dl>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-7">
+                <div class="card border-0 shadow-sm perfil-card">
+                    <div class="card-body p-4">
+                        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                            <h2 class="h5 fw-bold mb-0">Seguridad de mi cuenta</h2>
+                            <span class="badge @(perfil.MfaActivo ? "bg-success" : "bg-warning text-dark")">
+                                @(perfil.MfaActivo ? "MFA activo" : "MFA pendiente")
+                            </span>
+                        </div>
+                        <div class="accion d-flex align-items-center gap-3">
+                            <i class="bi bi-phone text-primary fs-4"></i>
+                            <div class="flex-grow-1"><strong>Aplicación autenticadora</strong><p class="small text-muted mb-0">Configura un nuevo dispositivo sin desactivar MFA.</p></div>
+                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue)" @onclick="() => Abrir(true)">Cambiar</button>
+                        </div>
+                        <div class="accion d-flex align-items-center gap-3">
+                            <i class="bi bi-key text-primary fs-4"></i>
+                            <div class="flex-grow-1"><strong>Códigos de recuperación</strong><p class="small text-muted mb-0">@perfil.CodigosDisponibles de 10 disponibles</p></div>
+                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue)" @onclick="() => Abrir(false)">Renovar</button>
+                        </div>
+                        <div class="accion d-flex align-items-center gap-3">
+                            <i class="bi bi-lock text-primary fs-4"></i>
+                            <div class="flex-grow-1"><strong>Contraseña</strong><p class="small text-muted mb-0">Actualizar credenciales de acceso.</p></div>
+                            <a href="seguridad/cambiar-password" class="btn btn-outline-primary btn-sm">Cambiar</a>
+                        </div>
+                    </div>
+                </div>
+                @if (modo.HasValue)
+                {
+                    <div class="card border-0 shadow-sm perfil-card mt-4">
+                        <div class="card-body p-4">
+                            <h2 class="h5 fw-bold">@(modo.Value ? "Cambiar autenticador" : "Renovar códigos de recuperación")</h2>
+                            @if (config == null)
+                            {
+                                <p class="small text-muted">@(modo.Value
+                                    ? "Confirma tu contraseña y tu segundo factor actual. Después configurarás el nuevo dispositivo. Si usas un código de respaldo, se consumirá al iniciar la sustitución."
+                                    : "Confirma tu contraseña y el código de tu autenticador. Se invalidarán todos los códigos anteriores y se cerrarán tus sesiones. El próximo inicio de sesión con TOTP emitirá un nuevo lote.")</p>
+                                <EditForm Model="prueba" OnValidSubmit="ReautenticarAsync">
+                                    <DataAnnotationsValidator />
+                                    <div class="mb-3">
+                                        <label for="perfil-password" class="form-label">Contraseña actual</label>
+                                        <InputText id="perfil-password" type="password" autocomplete="current-password" class="form-control" @bind-Value="prueba.Password" disabled="@ocupado" maxlength="256" />
+                                        <ValidationMessage For="@(() => prueba.Password)" class="small text-danger" />
+                                    </div>
+                                    @if (modo.Value)
+                                    {
+                                        <div class="form-check mb-3">
+                                            <InputCheckbox id="perfil-respaldo" class="form-check-input" @bind-Value="prueba.UsarCodigoRecuperacion" disabled="@ocupado" />
+                                            <label for="perfil-respaldo" class="form-check-label">Usar un código de recuperación</label>
+                                        </div>
+                                    }
+                                    <div class="mb-3">
+                                        <label for="perfil-codigo" class="form-label">@(prueba.UsarCodigoRecuperacion ? "Código de recuperación" : "Código actual de seis dígitos")</label>
+                                        <InputText id="perfil-codigo" class="form-control" @bind-Value="prueba.Codigo" maxlength="@(prueba.UsarCodigoRecuperacion ? 35 : 6)" inputmode="@(prueba.UsarCodigoRecuperacion ? "text" : "numeric")" autocomplete="off" spellcheck="false" disabled="@ocupado" />
+                                        <ValidationMessage For="@(() => prueba.Codigo)" class="small text-danger" />
+                                    </div>
+                                    <button type="submit" class="btn btn-primary" disabled="@ocupado">@(modo.Value ? "Configurar nuevo dispositivo" : "Invalidar y renovar códigos")</button>
+                                    <button type="button" class="btn btn-outline-secondary ms-2" @onclick="CancelarAsync" disabled="@ocupado">Cancelar</button>
+                                </EditForm>
+                            }
+                            else
+                            {
+                                <p class="small">Escanea este QR con el nuevo autenticador. El anterior seguirá activo hasta confirmar el cambio.</p>
+                                <div class="text-center">
+                                    <img src="@("data:image/png;base64," + config.QrPngBase64)" alt="QR del nuevo autenticador" class="img-fluid border rounded p-2" width="220" height="220" />
+                                    <details class="mt-2 text-start">
+                                        <summary>Configurar manualmente</summary>
+                                        <p class="small mb-1">TOTP, 6 dígitos, 30 segundos.</p>
+                                        <code class="text-break user-select-all">@config.ClaveManual</code>
+                                    </details>
+                                    <p class="small text-muted mt-2">Vence: @config.ExpiraUtc.ToLocalTime().ToString("HH:mm:ss")</p>
+                                </div>
+                                <EditForm Model="confirmar" OnValidSubmit="ConfirmarAsync">
+                                    <DataAnnotationsValidator />
+                                    <label for="perfil-nuevo-codigo" class="form-label">Código del nuevo autenticador</label>
+                                    <InputText id="perfil-nuevo-codigo" class="form-control mb-2" @bind-Value="confirmar.Codigo" maxlength="6" inputmode="numeric" autocomplete="one-time-code" disabled="@ocupado" />
+                                    <ValidationMessage For="@(() => confirmar.Codigo)" class="small text-danger" />
+                                    <div class="alert alert-info small mt-3">Al confirmar, se cerrarán todas las sesiones y se invalidarán los códigos de respaldo anteriores. Inicia sesión usando el nuevo autenticador para obtener el nuevo lote.</div>
+                                    <button type="submit" class="btn btn-primary" disabled="@ocupado">Confirmar cambio</button>
+                                    <button type="button" class="btn btn-outline-secondary ms-2" @onclick="CancelarAsync" disabled="@ocupado">Cancelar</button>
+                                </EditForm>
+                            }
+                            @if (ocupado) { <p class="small text-muted mt-3 mb-0" role="status">Procesando operación...</p> }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    private const string Ruta = "api/v1/seguridad/mi-perfil";
+    private MiPerfilDto? perfil;
+    private MfaReautenticarDto prueba = new();
+    private MfaConfirmarCambioDto confirmar = new();
+    private MfaCambioConfiguracionDto? config;
+    private bool? modo;
+    private bool cargando = true, ocupado, disposed;
+    private string error = "";
+    private Guid? usuarioId, sesionId;
+    private bool MismaSesion => usuarioId.HasValue && sesionId.HasValue &&
+        SessionState.Sesion?.UsuarioId == usuarioId && SessionState.Sesion?.SesionId == sesionId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        usuarioId = SessionState.Sesion?.UsuarioId;
+        sesionId = SessionState.Sesion?.SesionId;
+        SessionState.EstadoCambiado += AlCambiarSesion;
+        await CargarAsync();
+    }
+
+    private void AlCambiarSesion()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (disposed || MismaSesion) return;
+            Cerrar(); perfil = null; StateHasChanged();
+        });
+    }
+
+    private async Task CargarAsync()
+    {
+        if (ocupado || disposed || !MismaSesion) { cargando = false; return; }
+        cargando = true; error = "";
+        try
+        {
+            using var res = await Api.GetAsync(Ruta);
+            if (disposed || !MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                error = (await AuthHttpResponseReader.LeerErrorAsync(res, CancellationToken.None)).Mensaje;
+                return;
+            }
+            var datos = await res.Content.ReadFromJsonAsync<MiPerfilDto>();
+            if (!disposed && MismaSesion) perfil = datos;
+        }
+        catch (Exception) { if (!disposed) error = "No se pudo consultar el perfil."; }
+        finally { cargando = false; }
+    }
+
+    private void Abrir(bool cambio)
+    {
+        if (ocupado || !MismaSesion) return;
+        Cerrar(); modo = cambio; error = "";
+    }
+
+    private void Cerrar()
+    {
+        prueba.Password = prueba.Codigo = confirmar.Codigo = "";
+        prueba = new(); confirmar = new(); config = null; modo = null;
+    }
+
+    private async Task CancelarAsync()
+    {
+        if (ocupado || disposed) return;
+        if (config == null) { Cerrar(); return; }
+        if (!MismaSesion) { Cerrar(); return; }
+        ocupado = true;
+        var cancelado = false;
+        try
+        {
+            using var res = await Api.PostAsJsonAsync(Ruta + "/mfa/cancelar-cambio",
+                new MfaCancelarCambioDto { CambioId = config.CambioId });
+            cancelado = res.IsSuccessStatusCode;
+        }
+        catch (Exception) { }
+        finally
+        {
+            Cerrar(); ocupado = false;
+            if (!disposed && MismaSesion)
+            {
+                await CargarAsync();
+                if (!cancelado) error = "No se pudo confirmar la cancelación; la configuración pendiente expirará. El autenticador anterior permanece activo si el cambio no se confirmó.";
+            }
+        }
+    }
+
+    private async Task ReautenticarAsync()
+    {
+        if (ocupado || disposed || !MismaSesion || !modo.HasValue) return;
+        if (!modo.Value)
+        {
+            prueba.UsarCodigoRecuperacion = false;
+            await FinalizarAsync("mfa/renovar-codigos", prueba);
+            return;
+        }
+        ocupado = true; error = "";
+        try
+        {
+            using var res = await Api.PostAsJsonAsync(Ruta + "/mfa/preparar-cambio", prueba);
+            if (disposed || !MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                error = (await AuthHttpResponseReader.LeerErrorAsync(res, CancellationToken.None)).Mensaje;
+                return;
+            }
+            var datos = await res.Content.ReadFromJsonAsync<MfaCambioConfiguracionDto>();
+            if (disposed || !MismaSesion) return;
+            if (datos == null || datos.CambioId == Guid.Empty || datos.ExpiraUtc <= DateTimeOffset.UtcNow)
+            {
+                error = "No se pudo confirmar la configuración. Inicia nuevamente.";
+                return;
+            }
+            config = datos; confirmar = new() { CambioId = datos.CambioId };
+        }
+        catch (Exception) { if (!disposed) error = "No se pudo confirmar la preparación. Si usaste un código de respaldo, podría haberse consumido."; }
+        finally { prueba.Password = prueba.Codigo = ""; ocupado = false; }
+    }
+
+    private async Task ConfirmarAsync()
+    {
+        if (ocupado || disposed || !MismaSesion || config == null) return;
+        if (config.ExpiraUtc <= DateTimeOffset.UtcNow) { Cerrar(); error = "La configuración expiró. Inicia nuevamente."; return; }
+        await FinalizarAsync("mfa/confirmar-cambio", confirmar);
+    }
+
+    private async Task FinalizarAsync<T>(string ruta, T dto)
+    {
+        ocupado = true; error = "";
+        var cerrarSesion = false;
+        var aviso = "mfa-resultado-incierto";
+        try
+        {
+            using var res = await Api.PostAsJsonAsync(Ruta + "/" + ruta, dto);
+            if (!MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                if ((int)res.StatusCode >= 500)
+                {
+                    cerrarSesion = true;
+                    return;
+                }
+                error = (await AuthHttpResponseReader.LeerErrorAsync(res, CancellationToken.None)).Mensaje;
+                if ((int)res.StatusCode is 409 or 429) Cerrar();
+                return;
+            }
+            cerrarSesion = true;
+            var resultado = await res.Content.ReadFromJsonAsync<MfaCambioResultadoDto>();
+            aviso = resultado?.NotificacionConfirmada == true ? "mfa-actualizado" : "mfa-actualizado-sin-aviso";
+        }
+        catch (Exception) { cerrarSesion = true; }
+        finally
+        {
+            prueba.Password = prueba.Codigo = confirmar.Codigo = "";
+            try
+            {
+                if (cerrarSesion && MismaSesion)
+                {
+                    Cerrar();
+                    RecoveryState.Limpiar();
+                    try { await AuthService.LogoutAsync(); }
+                    catch (Exception)
+                    {
+                        if (MismaSesion)
+                        {
+                            SessionState.LimpiarSesion(EstadoSesionCliente.RevocacionPendiente);
+                            try { await LogoutPending.MarcarAsync(); } catch (Microsoft.JSInterop.JSException) { }
+                        }
+                    }
+                    if (!disposed && SessionState.Sesion == null)
+                        Navigation.NavigateTo("login?aviso=" + aviso + "&reautenticar=1", replace: true);
+                }
+            }
+            finally { ocupado = false; }
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        SessionState.EstadoCambiado -= AlCambiarSesion;
+        Cerrar();
+        perfil = null;
+    }
+}

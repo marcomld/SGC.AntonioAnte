@@ -57,6 +57,11 @@ namespace SGC.AntonioAnte.Shared.Constants
         public const string MfaDesafioEmitido = "MFA_DESAFIO_EMITIDO";
         public const string MfaDesafioConsumido = "MFA_DESAFIO_CONSUMIDO";
         public const string MfaEnrolamientoIniciado = "MFA_ENROLAMIENTO_INICIADO";
+        public const string MfaCambioIniciado = "MFA_CAMBIO_INICIADO";
+        public const string MfaCambioCancelado = "MFA_CAMBIO_CANCELADO";
+        public const string MfaCambioConfirmado = "MFA_CAMBIO_CONFIRMADO";
+        public const string MfaCambioReautenticacionFallida = "MFA_CAMBIO_REAUTENTICACION_FALLIDA";
+        public const string MfaCodigosRenovacionSolicitada = "MFA_CODIGOS_RENOVACION_SOLICITADA";
         public const string MfaActivado = "MFA_ACTIVADO";
         public const string MfaVerificado = "MFA_VERIFICADO";
         public const string MfaCodigoRechazado = "MFA_CODIGO_RECHAZADO";

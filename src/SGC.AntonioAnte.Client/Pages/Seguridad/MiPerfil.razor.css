@@ -1,0 +1,15 @@
+.perfil-card { border-radius: 1rem; }
+.perfil-avatar {
+    width: 4rem; height: 4rem; flex: 0 0 4rem;
+    border-radius: 1rem; display: grid; place-items: center;
+    background: #eff6ff; color: #2563eb; font-size: 2rem;
+}
+.min-width-0 { min-width: 0; }
+.perfil dt { font-size: .78rem; color: #64748b; margin-bottom: .25rem; }
+.perfil dd { font-weight: 500; margin-bottom: 1rem; }
+.accion { padding: 1rem 0; border-top: 1px solid #e2e8f0; }
+.accion:last-child { padding-bottom: 0; }
+@media (max-width: 575.98px) {
+    .accion { flex-wrap: wrap; }
+    .accion .btn { margin-left: auto; }
+}

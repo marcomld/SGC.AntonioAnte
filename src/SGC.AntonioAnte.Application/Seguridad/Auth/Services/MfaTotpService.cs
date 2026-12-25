@@ -167,6 +167,118 @@ public sealed class MfaTotpService
         return ResultadoTotp.Valido;
     }
 
+    // El secreto nuevo se guarda separado del factor activo. Nunca deshabilitar
+    // el factor anterior mientras la sustitución está pendiente.
+    private const string NombreCambio = "Cambio.v1";
+    private sealed record CambioPendiente(Guid SesionId, EstadoPersistido Estado)
+    {
+        public override string ToString() => nameof(CambioPendiente);
+    }
+
+    private IDataProtector ProtectorCambio(Guid id) =>
+        _protector.CreateProtector("Cambio.v1").CreateProtector(id.ToString("D"));
+
+    internal async Task<EnrolamientoTotp> PrepararCambioAsync(IApplicationDbContext db,
+        UserManager<Usuario> manager, Usuario u, Guid sid, MfaPruebaPrimaria prueba, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var ahora = DateTimeOffset.UtcNow;
+        await ExigirPruebaAsync(manager, u, prueba, ahora);
+        if (sid == Guid.Empty || (await LeerAsync(manager, u))?.Activo != true) throw EstadoInconsistente();
+        var clave = RandomNumberGenerator.GetBytes(TotpPolicy.BytesClave);
+        try
+        {
+            var estado = new EstadoPersistido(1, Convert.ToBase64String(clave), false, prueba.DesafioId,
+                prueba.SecurityStamp, prueba.ExpiraUtc, null, 0, null);
+            await GuardarCambioAsync(manager, u, new CambioPendiente(sid, estado));
+            Auditar(db, u.Id, AuditActions.MfaCambioIniciado, "Sustitución del autenticador pendiente.", u.Id);
+            return ConstruirEnrolamiento(u, estado);
+        }
+        finally { CryptographicOperations.ZeroMemory(clave); }
+    }
+
+    internal async Task<ResultadoTotp> ConfirmarCambioAsync(IApplicationDbContext db,
+        UserManager<Usuario> manager, Usuario u, Guid sid, Guid cambioId, string codigo,
+        MfaRecuperacionService recuperacion, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var ahora = DateTimeOffset.UtcNow;
+        var activoAnterior = await LeerAsync(manager, u);
+        if (activoAnterior?.Activo != true) throw EstadoInconsistente();
+        if (activoAnterior.BloqueadoHastaUtc.HasValue && activoAnterior.BloqueadoHastaUtc > ahora)
+            return ResultadoTotp.Bloqueado;
+        var valor = await manager.GetAuthenticationTokenAsync(u, Proveedor, NombreCambio);
+        CambioPendiente? pendiente;
+        try
+        {
+            pendiente = valor == null ? null :
+                JsonSerializer.Deserialize<CambioPendiente>(ProtectorCambio(u.Id).Unprotect(valor));
+        }
+        catch (CryptographicException) { throw CambioInvalido(); }
+        catch (JsonException) { throw CambioInvalido(); }
+        var estado = pendiente?.Estado;
+        if (pendiente == null || estado == null || pendiente.SesionId != sid || sid == Guid.Empty ||
+            cambioId == Guid.Empty || estado.Version != 1 || estado.Activo ||
+            estado.Desafio != cambioId || !estado.CaducaUtc.HasValue || estado.CaducaUtc <= ahora ||
+            estado.CaducaUtc > ahora.Add(VigenciaMaxima) ||
+            !string.Equals(estado.SelloPendiente, u.SecurityStamp, StringComparison.Ordinal) ||
+            estado.UltimoPaso != null || estado.BloqueadoHastaUtc != null ||
+            estado.Fallos < 0 || estado.Fallos > MaxIntentos ||
+            estado.Clave == null || estado.Clave.Length != 28)
+            throw CambioInvalido();
+
+        await ExigirPruebaAsync(manager, u, new MfaPruebaPrimaria(u.Id, cambioId,
+            estado.SelloPendiente!, estado.CaducaUtc.Value), ahora);
+        if (estado.Fallos >= MaxIntentos) return ResultadoTotp.IntentosAgotados;
+        if (!Validar(estado, codigo, ahora, out var paso))
+        {
+            var fallos = estado.Fallos + 1;
+            await GuardarCambioAsync(manager, u, pendiente with { Estado = estado with { Fallos = fallos } });
+            Auditar(db, u.Id, fallos >= MaxIntentos ? AuditActions.MfaIntentosAgotados : AuditActions.MfaCodigoRechazado,
+                "Código del nuevo autenticador no aceptado.");
+            return fallos >= MaxIntentos ? ResultadoTotp.IntentosAgotados : ResultadoTotp.Invalido;
+        }
+
+        // Intercambio atómico: conservar TwoFactorEnabled=true, invalidar
+        // los códigos anteriores, revocar sesiones y cambiar sello.
+        await GuardarAsync(manager, u, estado with { Activo = true, Desafio = null, SelloPendiente = null,
+            CaducaUtc = null, UltimoPaso = paso, Fallos = 0, BloqueadoHastaUtc = null });
+        await EliminarCambioAsync(manager, u);
+        await recuperacion.InvalidarLoteAsync(manager, u, ct);
+        await _invalidacion.PrepararInvalidacionAsync(db, manager, u, MotivosRevocacionSesion.MfaCambioAutenticador, ct);
+        Auditar(db, u.Id, AuditActions.MfaCambioConfirmado, "Autenticador sustituido; lote anterior y sesiones invalidados.", u.Id);
+        return ResultadoTotp.Valido;
+    }
+
+    internal async Task CancelarCambioAsync(IApplicationDbContext db, UserManager<Usuario> manager,
+        Usuario u, Guid sid, Guid cambioId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var valor = await manager.GetAuthenticationTokenAsync(u, Proveedor, NombreCambio);
+        if (valor == null) return;
+        CambioPendiente? pendiente;
+        try { pendiente = JsonSerializer.Deserialize<CambioPendiente>(ProtectorCambio(u.Id).Unprotect(valor)); }
+        catch (CryptographicException) { throw CambioInvalido(); }
+        catch (JsonException) { throw CambioInvalido(); }
+        if (pendiente?.Estado == null || pendiente.SesionId != sid || pendiente.Estado.Desafio != cambioId ||
+            !string.Equals(pendiente.Estado.SelloPendiente, u.SecurityStamp, StringComparison.Ordinal))
+            throw CambioInvalido();
+        await EliminarCambioAsync(manager, u);
+        Auditar(db, u.Id, AuditActions.MfaCambioCancelado, "Sustitución del autenticador cancelada.", u.Id);
+    }
+
+    internal async Task EliminarCambioAsync(UserManager<Usuario> manager, Usuario u)
+    {
+        ExigirIdentity(await manager.RemoveAuthenticationTokenAsync(u, Proveedor, NombreCambio));
+    }
+
+    private async Task GuardarCambioAsync(UserManager<Usuario> manager, Usuario u, CambioPendiente pendiente) =>
+        ExigirIdentity(await manager.SetAuthenticationTokenAsync(u, Proveedor, NombreCambio,
+            ProtectorCambio(u.Id).Protect(JsonSerializer.Serialize(pendiente))));
+
+    private static AuthException CambioInvalido() => new("MFA_CAMBIO_INVALIDO",
+        "La sustitución ya no está autorizada. Inicie el proceso nuevamente.", 409);
+
     private static async Task ExigirPruebaAsync(UserManager<Usuario> manager, Usuario u,
         MfaPruebaPrimaria prueba, DateTimeOffset ahora)
     {
@@ -269,10 +381,10 @@ public sealed class MfaTotpService
     private static AuthException EstadoInconsistente() => new("MFA_ESTADO_NO_DISPONIBLE",
         "No se pudo validar la configuración del autenticador. Contacte a Sistemas.", 409);
 
-    private void Auditar(IApplicationDbContext db, Guid usuarioId, string accion, string descripcion)
+    private void Auditar(IApplicationDbContext db, Guid usuarioId, string accion, string descripcion, Guid? actor = null)
         => db.Auditorias.Add(new Auditoria
         {
-            UsuarioId = null, // Factor acreditado, todavía no se ha autorizado una sesión.
+            UsuarioId = actor, // null en preautenticación; actor en gestión personal.
             Entidad = "Usuario", EntidadId = usuarioId.ToString("D"), Accion = accion,
             DatosAdicionales = AuditDetail.Verificado(descripcion),
             DireccionIp = _actual.IpAddress, Navegador = _actual.UserAgent, FechaCreacion = DateTime.UtcNow

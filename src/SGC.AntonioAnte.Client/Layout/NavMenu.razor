@@ -32,6 +32,18 @@
 
         <AuthorizeView>
             <Authorized>
+
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link rounded-3"
+                             href="seguridad/mi-perfil"
+                             Match="NavLinkMatch.All">
+
+                        <i class="bi bi-person-circle me-2"></i>
+                        Mi perfil
+
+                    </NavLink>
+                </div>
+
                 @* Los módulos de negocio conservan su acceso actual hasta su revisión de API y páginas. *@
                 <div class="nav-item-header px-3 mt-4 mb-2 text-uppercase text-muted fw-bold" style="font-size: 0.70rem; letter-spacing: 0.5px;">
                     Módulo Catastral

@@ -9,6 +9,8 @@ public static class MotivosRevocacionSesion
     public const string RestablecimientoAdministrativo = "RESTABLECIMIENTO_ADMINISTRATIVO";
     public const string UsuarioDesactivado = "USUARIO_DESACTIVADO";
     public const string CambioCorreo = "CAMBIO_CORREO";
+    public const string MfaCambioAutenticador = "MFA_CAMBIO_AUTENTICADOR";
+    public const string MfaRenovacionCodigos = "MFA_RENOVACION_CODIGOS";
     public const string MfaActivado = "MFA_ACTIVADO";
     public const string MfaRequerido = "MFA_REQUERIDO";
     public const string CorreoNoVerificado = "CORREO_NO_VERIFICADO";
@@ -32,6 +34,8 @@ public static class MotivosRevocacionSesion
         UsuarioDesactivado or
         CambioCorreo or
         CorreoNoVerificado or
+        MfaCambioAutenticador or
+        MfaRenovacionCodigos or
         MfaActivado or
         MfaRequerido or
         CambioDepartamento or

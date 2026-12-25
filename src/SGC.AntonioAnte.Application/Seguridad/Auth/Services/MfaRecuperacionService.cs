@@ -62,6 +62,31 @@ public sealed class MfaRecuperacionService
         return codigos.ToArray();
     }
 
+    internal async Task<int> ContarAsync(UserManager<Usuario> manager, Usuario u,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return (await LeerAsync(manager, u))?.Hashes.Length ?? 0;
+    }
+
+    // Solo tras reautenticación o sustitución confirmada del segundo factor.
+    // El siguiente login TOTP correcto emitirá un nuevo lote; el anterior
+    // ya no existe. No devolver secretos junto a una sesión revocada.
+    internal async Task InvalidarLoteAsync(UserManager<Usuario> manager, Usuario u,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!await manager.GetTwoFactorEnabledAsync(u)) throw EstadoInvalido();
+        var res = await manager.RemoveAuthenticationTokenAsync(u, Proveedor, Nombre);
+        if (!res.Succeeded)
+        {
+            if (res.Errors.Any(e => e.Code == "ConcurrencyFailure"))
+                throw new AuthException(AuthErrorCodes.ConflictoConcurrencia,
+                    "La configuración de seguridad cambió. Intente nuevamente.", 409);
+            throw new InvalidOperationException("No se pudo invalidar el lote de recuperación.");
+        }
+    }
+
     internal async Task<bool> ConsumirAsync(IApplicationDbContext db,
         UserManager<Usuario> manager, Usuario u, string? codigo, CancellationToken ct)
     {
