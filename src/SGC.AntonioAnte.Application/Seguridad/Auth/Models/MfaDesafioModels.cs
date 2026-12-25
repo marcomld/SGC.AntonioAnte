@@ -12,7 +12,7 @@ internal sealed record MfaDesafioEmitido(string Credencial, string VinculoNavega
 
 // Válido únicamente dentro del callback transaccional que consumió el desafío.
 // No es una credencial de sesión, no serializar, no aceptar desde el cliente.
-internal sealed record MfaDesafioResultado(ResultadoTotp Resultado, string? SelloActual, bool Recordarme, string[]? CodigosRecuperacion = null)
+internal sealed record MfaDesafioResultado(ResultadoTotp Resultado, string? SelloActual, bool Recordarme, string[]? CodigosRecuperacion = null, bool RecuperacionExcepcional = false)
 {
     public override string ToString() => nameof(MfaDesafioResultado);
 }

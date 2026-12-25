@@ -51,7 +51,7 @@ public class AuthController : ControllerBase
     [RequireTrustedAuthRequest]
     public async Task<IActionResult> PrepararMfa([FromBody] MfaSolicitudDto dto, CancellationToken ct)
     {
-        var config = await _mediator.Send(new PrepararMfaCommand(dto.Credencial, MfaCookie.Obtener(Request)), ct);
+        var config = await _mediator.Send(new PrepararMfaCommand(dto.Credencial, MfaCookie.Obtener(Request), dto.AutorizacionExcepcional), ct);
         // Generación local: nunca enviar la URI otpauth a un servicio externo.
         using var generador = new QRCodeGenerator();
         using var data = generador.CreateQrCode(config.UriOtpauth, QRCodeGenerator.ECCLevel.M);

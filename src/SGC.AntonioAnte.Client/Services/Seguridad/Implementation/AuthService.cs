@@ -230,6 +230,9 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             Mensaje = mensaje, Codigo = codigo, StatusCode = status
         };
 
+        public Task<LoginResultadoDto> PrepararRecuperacionExcepcionalMfaAsync(string autorizacion, CancellationToken ct = default) =>
+            EjecutarMfaAsync(true, string.Empty, ct, autorizacionExcepcional: autorizacion);
+
         public Task<LoginResultadoDto> PrepararMfaAsync(CancellationToken ct = default) =>
             EjecutarMfaAsync(true, string.Empty, ct);
 
@@ -264,7 +267,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             { return false; }
         }
 
-        private async Task<LoginResultadoDto> EjecutarMfaAsync(bool preparar, string codigo, CancellationToken ct, bool usarCodigoRecuperacion = false)
+        private async Task<LoginResultadoDto> EjecutarMfaAsync(bool preparar, string codigo, CancellationToken ct, bool usarCodigoRecuperacion = false, string? autorizacionExcepcional = null)
         {
             var observado = _mfa;
             if (observado == null) return LoginFallido("Inicie sesión nuevamente.");
@@ -284,13 +287,13 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                             if (ReferenceEquals(observado, _mfa)) DescartarMfaLocal();
                             return LoginFallido("El proceso de inicio de sesión cambió o expiró. Inicie nuevamente.");
                         }
-                        if (preparar && !observado.RequiereEnrolamiento)
+                        if (preparar && !observado.RequiereEnrolamiento && autorizacionExcepcional == null)
                             return PendienteMfa("El autenticador ya está configurado.");
 
                         using var client = CrearClienteAutenticacion();
                         using var res = preparar
                             ? await client.PostAsJsonAsync(RutaBase + "mfa/configurar",
-                                new MfaSolicitudDto { Credencial = observado.Credencial }, ct)
+                                new MfaSolicitudDto { Credencial = observado.Credencial, AutorizacionExcepcional = autorizacionExcepcional }, ct)
                             : await client.PostAsJsonAsync(RutaBase + "mfa/verificar",
                                 new MfaCodigoDto { Credencial = observado.Credencial, Codigo = codigo,
                                     UsarCodigoRecuperacion = usarCodigoRecuperacion }, ct);
@@ -319,6 +322,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                                 DescartarMfaLocal();
                                 return LoginFallido("No se pudo confirmar la configuración del autenticador.");
                             }
+                            if (autorizacionExcepcional != null) observado.RequiereEnrolamiento = true;
                             return PendienteMfa("Escanee el código QR y confirme.", configuracion: data);
                         }
 

@@ -54,6 +54,10 @@ namespace SGC.AntonioAnte.Shared.Constants
         public const string MfaCodigosRecuperacionGenerados = "MFA_CODIGOS_RECUPERACION_GENERADOS";
         public const string MfaCodigoRecuperacionUsado = "MFA_CODIGO_RECUPERACION_USADO";
 
+        public const string MfaRecuperacionExcepcionalSolicitada = "MFA_RECUPERACION_EXCEPCIONAL_SOLICITADA";
+        public const string MfaRecuperacionExcepcionalAcreditada = "MFA_RECUPERACION_EXCEPCIONAL_ACREDITADA";
+        public const string MfaRecuperacionExcepcionalConfirmada = "MFA_RECUPERACION_EXCEPCIONAL_CONFIRMADA";
+        public const string MfaRecuperacionExcepcionalRechazada = "MFA_RECUPERACION_EXCEPCIONAL_RECHAZADA";
         public const string MfaDesafioEmitido = "MFA_DESAFIO_EMITIDO";
         public const string MfaDesafioConsumido = "MFA_DESAFIO_CONSUMIDO";
         public const string MfaEnrolamientoIniciado = "MFA_ENROLAMIENTO_INICIADO";

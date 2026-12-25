@@ -99,10 +99,30 @@
                         <p class="text-muted small text-center">Tiempo restante: @TiempoMfa</p>
                         @if (!requiereEnrolamiento)
                         {
+                            @if (!mostrarRecuperacionExcepcional)
+                            {
                             <button type="button" class="btn btn-link w-100 mb-2" @onclick="AlternarRecuperacion" disabled="@procesando">
                                 @(usarCodigoRecuperacion ? "Usar aplicación autenticadora" : "Usar un código de recuperación")
                             </button>
+                            }
+                            <button type="button" class="btn btn-link w-100 mb-2" @onclick="AlternarRecuperacionExcepcional" disabled="@procesando">
+                                @(mostrarRecuperacionExcepcional ? "Volver a la verificación habitual" : "Recuperación autorizada por Sistemas")
+                            </button>
                         }
+                        @if (mostrarRecuperacionExcepcional)
+                        {
+                            <div class="mb-3">
+                                <p class="small text-muted">Introduce la autorización temporal recibida por correo institucional. Si aún no la tienes, contacta a Sistemas.</p>
+                                <label for="mfa-autorizacion" class="form-label">Autorización de recuperación</label>
+                                <input id="mfa-autorizacion" class="form-control" type="password" autocomplete="off" spellcheck="false" maxlength="43" @bind="autorizacionExcepcional" disabled="@procesando" />
+                            </div>
+                            <div class="d-grid gap-2">
+                                <button type="button" class="btn btn-primary btn-lg" disabled="@procesando" @onclick="PrepararRecuperacionExcepcional">Configurar nuevo autenticador</button>
+                                <button type="button" class="btn btn-outline-secondary" disabled="@procesando" @onclick="CancelarMfa">Volver al inicio de sesión</button>
+                            </div>
+                        }
+                        else
+                        {
                         <EditForm Model="@codigoMfa" OnSubmit="VerificarMfa">
                             <div class="form-floating mb-3">
                                 <InputText id="codigo-mfa" class="form-control text-center" @bind-Value="codigoMfa.Codigo"
@@ -117,6 +137,7 @@
                                 <button type="button" class="btn btn-outline-secondary" disabled="@procesando" @onclick="CancelarMfa">Volver al inicio de sesión</button>
                             </div>
                         </EditForm>
+                        }
                     }
                     else
                     {
@@ -219,6 +240,46 @@
     private bool procesando;
     private bool mfaPendiente;
     private bool usarCodigoRecuperacion;
+    private bool mostrarRecuperacionExcepcional;
+    private string autorizacionExcepcional = string.Empty;
+
+    private void AlternarRecuperacionExcepcional()
+    {
+        if (procesando || requiereEnrolamiento || !mfaPendiente) return;
+        mostrarRecuperacionExcepcional = !mostrarRecuperacionExcepcional;
+        autorizacionExcepcional = string.Empty;
+        usarCodigoRecuperacion = false;
+        codigoMfa.Codigo = string.Empty;
+        errorMensaje = string.Empty;
+    }
+
+    private async Task PrepararRecuperacionExcepcional()
+    {
+        if (procesando || disposed || !mfaPendiente || requiereEnrolamiento) return;
+        if (autorizacionExcepcional.Trim().Length != 43)
+        {
+            errorMensaje = "Ingrese la autorización completa recibida por correo.";
+            return;
+        }
+        procesando = true;
+        errorMensaje = string.Empty;
+        try
+        {
+            var resultado = await AuthService.PrepararRecuperacionExcepcionalMfaAsync(autorizacionExcepcional.Trim(), vida.Token);
+            if (disposed) return;
+            if (resultado.ConfiguracionMfa != null && resultado.RequiereEnrolamiento)
+            {
+                requiereEnrolamiento = true;
+                mostrarRecuperacionExcepcional = false;
+                usarCodigoRecuperacion = false;
+            }
+            AplicarResultadoMfa(resultado);
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed) { VolverAlLogin(); errorMensaje = "No se pudo confirmar la autorización. Inicie nuevamente."; } }
+        finally { autorizacionExcepcional = string.Empty; procesando = false; }
+    }
+
     private string[]? codigosRecuperacion;
     private bool codigosGuardados;
     private Guid? sesionCodigos;
@@ -453,10 +514,13 @@
     private void VolverAlLogin()
     {
         AuthService.DescartarMfaLocal();
+        autorizacionExcepcional = string.Empty;
         configuracionMfa = null;
         codigoMfa.Codigo = string.Empty;
         mfaPendiente = false;
         requiereEnrolamiento = false;
+        mostrarRecuperacionExcepcional = false;
+        autorizacionExcepcional = string.Empty;
         usarCodigoRecuperacion = false;
         LimpiarCodigos();
         mfaExpiraUtc = null;
@@ -532,6 +596,7 @@
         disposed = true;
         SessionState.EstadoCambiado -= AlCambiarSesion;
         AuthService.DescartarMfaLocal();
+        autorizacionExcepcional = string.Empty;
         configuracionMfa = null;
         codigoMfa.Codigo = string.Empty;
         LimpiarCodigos();

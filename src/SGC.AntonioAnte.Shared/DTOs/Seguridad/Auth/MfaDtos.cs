@@ -11,6 +11,10 @@ public sealed class MfaDesafioDto
 }
 public sealed class MfaSolicitudDto
 {
+    // Solo en mfa/configurar. No acredita una sesión ni un código de respaldo.
+    [StringLength(43)]
+    public string? AutorizacionExcepcional { get; set; }
+
     [Required, StringLength(76, MinimumLength = 76)]
     public string Credencial { get; set; } = string.Empty;
 }

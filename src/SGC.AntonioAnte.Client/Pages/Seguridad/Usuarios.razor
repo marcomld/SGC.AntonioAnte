@@ -150,6 +150,12 @@
                                     {
                                         <a class="btn btn-outline-primary" href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion")"><i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar contraseña</a>
                                     }
+                                    @if (accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa) &&
+                                        funcionario.Id != accesos.UsuarioId && funcionario.MfaConfigurado == true &&
+                                        MotivoRecuperacion(funcionario) == null)
+                                    {
+                                        <a class="btn btn-outline-warning" href="@($"seguridad/usuarios/{funcionario.Id:D}/recuperacion-mfa")"><i class="bi bi-shield-exclamation me-1" aria-hidden="true"></i>Recuperación excepcional de MFA</a>
+                                    }
                                     @if (PuedeCambiarEstado(funcionario))
                                     {
                                         <button type="button" class="btn @(funcionario.EstadoActivo ? "btn-outline-danger" : "btn-outline-success")" disabled="@procesandoEstado" @onclick="() => SolicitarCambioEstado(funcionario)">

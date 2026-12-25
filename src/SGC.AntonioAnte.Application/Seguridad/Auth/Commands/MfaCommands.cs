@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
+using SGC.AntonioAnte.Application.Common.Interfaces;
 using MediatR;
 using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
@@ -10,7 +11,7 @@ using SGC.AntonioAnte.Application.Seguridad.Auth.Services;
 
 namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands;
 
-public sealed record PrepararMfaCommand(string Credencial, string VinculoNavegador)
+public sealed record PrepararMfaCommand(string Credencial, string VinculoNavegador, string? AutorizacionExcepcional = null)
     : IRequest<ConfiguracionMfaResultado>
 {
     public override string ToString() => nameof(PrepararMfaCommand);
@@ -33,6 +34,7 @@ public sealed class PrepararMfaCommandValidator : AbstractValidator<PrepararMfaC
     {
         RuleFor(x => x.Credencial).NotEmpty().Length(76);
         RuleFor(x => x.VinculoNavegador).NotEmpty().Length(43);
+        RuleFor(x => x.AutorizacionExcepcional).MaximumLength(43);
     }
 }
 public sealed class CompletarMfaCommandValidator : AbstractValidator<CompletarMfaCommand>
@@ -53,44 +55,63 @@ public sealed class MfaCommandsHandler :
     private readonly ISecurityTransactionExecutor _executor;
     private readonly MfaDesafioService _desafios;
     private readonly ISesionService _sesiones;
+    private readonly IEmailService _email;
     public MfaCommandsHandler(ISecurityTransactionExecutor executor, MfaDesafioService desafios,
-        ISesionService sesiones)
+        ISesionService sesiones, IEmailService email)
     {
-        _executor = executor; _desafios = desafios; _sesiones = sesiones;
+        _executor = executor; _desafios = desafios; _sesiones = sesiones; _email = email;
     }
 
-    public Task<ConfiguracionMfaResultado> Handle(PrepararMfaCommand request, CancellationToken ct)
+    public async Task<ConfiguracionMfaResultado> Handle(PrepararMfaCommand request, CancellationToken ct)
     {
         var id = Identificar(request.Credencial);
-        return _executor.ExecuteAsync(id, async (db, manager, token) =>
+        var config = await _executor.ExecuteAsync(id, async (db, manager, token) =>
         {
             var usuario = await manager.FindByIdAsync(id.ToString()) ?? throw Invalido();
-            var config = await _desafios.PrepararEnrolamientoAsync(db, manager, usuario,
-                request.Credencial, request.VinculoNavegador, token);
-            return new ConfiguracionMfaResultado(config.ClaveManual, config.UriOtpauth, config.ExpiraUtc);
+            return request.AutorizacionExcepcional == null
+                ? await _desafios.PrepararEnrolamientoAsync(db, manager, usuario,
+                    request.Credencial, request.VinculoNavegador, token)
+                : await _desafios.PrepararRecuperacionExcepcionalAsync(db, manager, usuario,
+                    request.Credencial, request.VinculoNavegador, request.AutorizacionExcepcional, token);
         }, ct);
+        if (config == null) throw new AuthException("MFA_CODIGO_INVALIDO",
+            "La autorización de recuperación no es válida, expiró o agotó sus intentos.", 400);
+        return new ConfiguracionMfaResultado(config.ClaveManual, config.UriOtpauth, config.ExpiraUtc);
     }
 
     public async Task<MfaFinalizacionResultado> Handle(CompletarMfaCommand request, CancellationToken ct)
     {
         var id = Identificar(request.Credencial);
-        var resultado = await _executor.ExecuteAsync<(ResultadoSesion? Sesion, ResultadoTotp Estado, string[]? Codigos)>(
+        var resultado = await _executor.ExecuteAsync<(ResultadoSesion? Sesion, ResultadoTotp Estado, string[]? Codigos, string? EmailAviso)>(
             id, async (db, manager, token) =>
         {
             var usuario = await manager.FindByIdAsync(id.ToString()) ?? throw Invalido();
             var mfa = await _desafios.CompletarAsync(db, manager, usuario,
                 request.Credencial, request.VinculoNavegador, request.Codigo, request.UsarCodigoRecuperacion, token);
             if (mfa.Resultado != ResultadoTotp.Valido)
-                return (null, mfa.Resultado, null); // confirmar contador antes de error HTTP
+                return (null, mfa.Resultado, null, null); // confirmar contador antes de error HTTP
 
             if (string.IsNullOrWhiteSpace(mfa.SelloActual))
                 throw new InvalidOperationException("No se pudo acreditar el sello de seguridad.");
             var prueba = new MfaSesionAcreditada(db, id, mfa.SelloActual, mfa.Recordarme);
             var sesion = await _sesiones.PrepararSesionMfaAsync(db, prueba,
                 request.RefreshTokenAnterior, token);
-            return (sesion, mfa.Resultado, mfa.CodigosRecuperacion);
+            return (sesion, mfa.Resultado, mfa.CodigosRecuperacion, mfa.RecuperacionExcepcional ? usuario.Email : null);
         }, ct);
-        if (resultado.Sesion != null) return new MfaFinalizacionResultado(resultado.Sesion, resultado.Codigos);
+        if (resultado.Sesion != null)
+        {
+            if (resultado.EmailAviso != null)
+            {
+                // Después del commit; si SMTP falla, no se deshace ni se repite la sesión.
+                try
+                {
+                    await _email.EnviarCorreoAsync(resultado.EmailAviso, "Seguridad SGC - autenticador sustituido",
+                        "<p>La recuperación excepcional de tu autenticador ha finalizado.</p><p>Si no reconoces esta operación, informa inmediatamente a Sistemas.</p>");
+                }
+                catch (Exception) { }
+            }
+            return new MfaFinalizacionResultado(resultado.Sesion, resultado.Codigos);
+        }
         if (resultado.Estado is ResultadoTotp.IntentosAgotados or ResultadoTotp.Bloqueado)
             throw new AuthException("MFA_INTENTOS_AGOTADOS",
                 "No se puede continuar. Vuelva a iniciar sesión cuando termine el bloqueo del autenticador.", 429);
