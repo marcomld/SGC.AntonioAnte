@@ -10,7 +10,7 @@ public interface IAuthService
 {
     Task<LoginResultadoDto> LoginAsync(LoginDto credenciales, CancellationToken cancellationToken = default);
     Task<LoginResultadoDto> PrepararMfaAsync(CancellationToken cancellationToken = default);
-    Task<LoginResultadoDto> VerificarMfaAsync(string codigo, CancellationToken cancellationToken = default);
+    Task<LoginResultadoDto> VerificarMfaAsync(string codigo, CancellationToken cancellationToken = default, bool usarCodigoRecuperacion = false);
     Task<bool> CancelarMfaAsync(CancellationToken cancellationToken = default);
     void DescartarMfaLocal();
     Task<ResultadoRenovacionSesion> RenovarSesionAsync(string? accessTokenObservado = null,

@@ -74,13 +74,15 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> CompletarMfa([FromBody] MfaCodigoDto dto, CancellationToken ct)
     {
         var resultado = await _mediator.Send(new CompletarMfaCommand(dto.Credencial, MfaCookie.Obtener(Request),
-            dto.Codigo, RefreshTokenCookie.Obtener(Request)), ct);
+            dto.Codigo, RefreshTokenCookie.Obtener(Request), dto.UsarCodigoRecuperacion), ct);
         // El handler retorna únicamente tras confirmar el commit.
-        RefreshTokenCookie.Establecer(Response, resultado);
+        RefreshTokenCookie.Establecer(Response, resultado.Sesion);
         MfaCookie.Eliminar(Response);
+        var respuesta = ConstruirRespuestaToken(resultado.Sesion);
+        respuesta.CodigosRecuperacion = resultado.CodigosRecuperacion;
         return Ok(new RespuestaApi<TokenResponseDto>
         {
-            Data = ConstruirRespuestaToken(resultado), Mensaje = "Inicio de sesión exitoso."
+            Data = respuesta, Mensaje = "Inicio de sesión exitoso."
         });
     }
 

@@ -233,8 +233,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
         public Task<LoginResultadoDto> PrepararMfaAsync(CancellationToken ct = default) =>
             EjecutarMfaAsync(true, string.Empty, ct);
 
-        public Task<LoginResultadoDto> VerificarMfaAsync(string codigo, CancellationToken ct = default) =>
-            EjecutarMfaAsync(false, codigo, ct);
+        public Task<LoginResultadoDto> VerificarMfaAsync(string codigo, CancellationToken ct = default, bool usarCodigoRecuperacion = false) =>
+            EjecutarMfaAsync(false, codigo, ct, usarCodigoRecuperacion);
 
         public async Task<bool> CancelarMfaAsync(CancellationToken ct = default)
         {
@@ -264,7 +264,7 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
             { return false; }
         }
 
-        private async Task<LoginResultadoDto> EjecutarMfaAsync(bool preparar, string codigo, CancellationToken ct)
+        private async Task<LoginResultadoDto> EjecutarMfaAsync(bool preparar, string codigo, CancellationToken ct, bool usarCodigoRecuperacion = false)
         {
             var observado = _mfa;
             if (observado == null) return LoginFallido("Inicie sesión nuevamente.");
@@ -292,7 +292,8 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                             ? await client.PostAsJsonAsync(RutaBase + "mfa/configurar",
                                 new MfaSolicitudDto { Credencial = observado.Credencial }, ct)
                             : await client.PostAsJsonAsync(RutaBase + "mfa/verificar",
-                                new MfaCodigoDto { Credencial = observado.Credencial, Codigo = codigo }, ct);
+                                new MfaCodigoDto { Credencial = observado.Credencial, Codigo = codigo,
+                                    UsarCodigoRecuperacion = usarCodigoRecuperacion }, ct);
 
                         if (!res.IsSuccessStatusCode)
                         {
@@ -334,13 +335,15 @@ namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
                             return LoginFallido("No se pudo confirmar la sesión. Inicie nuevamente.");
                         }
 
+                        var codigos = tokens.CodigosRecuperacion;
+                        tokens.CodigosRecuperacion = null;
                         DescartarMfaLocal();
                         await _browserCoordinator.FinalizarCambioIdentidadAsync();
                         await _logoutPending.LimpiarAsync();
                         _coordinator.Restablecer();
                         return new LoginResultadoDto
                         {
-                            Exitoso = true, Tokens = tokens, StatusCode = (int)res.StatusCode,
+                            Exitoso = true, Tokens = tokens, CodigosRecuperacion = codigos, StatusCode = (int)res.StatusCode,
                             Mensaje = "Inicio de sesión exitoso."
                         };
                     }

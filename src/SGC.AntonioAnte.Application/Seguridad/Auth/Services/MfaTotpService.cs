@@ -129,7 +129,8 @@ public sealed class MfaTotpService
     }
 
     internal async Task<ResultadoTotp> VerificarAsync(IApplicationDbContext db,
-        UserManager<Usuario> manager, Usuario u, MfaPruebaPrimaria prueba, string? codigo, CancellationToken ct)
+        UserManager<Usuario> manager, Usuario u, MfaPruebaPrimaria prueba, string? codigo, CancellationToken ct,
+        MfaRecuperacionService? recuperacion = null)
     {
         ct.ThrowIfCancellationRequested();
         var ahora = DateTimeOffset.UtcNow;
@@ -142,14 +143,18 @@ public sealed class MfaTotpService
             return ResultadoTotp.Bloqueado;
         var previos = estado.BloqueadoHastaUtc.HasValue ? 0 : estado.Fallos;
 
-        if (!Validar(estado, codigo, ahora, out var paso))
+        long paso = estado.UltimoPaso!.Value;
+        var valido = recuperacion == null
+            ? Validar(estado, codigo, ahora, out paso)
+            : await recuperacion.ConsumirAsync(db, manager, u, codigo, ct);
+        if (!valido)
         {
             var fallos = previos + 1;
             var agotado = fallos >= MaxIntentos;
             await GuardarAsync(manager, u, estado with { Fallos = fallos,
                 BloqueadoHastaUtc = agotado ? ahora.Add(BloqueoFactor) : null });
             Auditar(db, u.Id, agotado ? AuditActions.MfaIntentosAgotados : AuditActions.MfaCodigoRechazado,
-                "El código TOTP no fue aceptado.");
+                "El código de segundo factor no fue aceptado.");
             return agotado ? ResultadoTotp.IntentosAgotados : ResultadoTotp.Invalido;
         }
 
@@ -157,7 +162,8 @@ public sealed class MfaTotpService
         // consumirse bajo el mismo bloqueo en 16.3.5. No autenticar aquí.
         await GuardarAsync(manager, u, estado with {
             UltimoPaso = paso, Fallos = 0, BloqueadoHastaUtc = null });
-        Auditar(db, u.Id, AuditActions.MfaVerificado, "Factor TOTP acreditado.");
+        if (recuperacion == null)
+            Auditar(db, u.Id, AuditActions.MfaVerificado, "Factor TOTP acreditado.");
         return ResultadoTotp.Valido;
     }
 

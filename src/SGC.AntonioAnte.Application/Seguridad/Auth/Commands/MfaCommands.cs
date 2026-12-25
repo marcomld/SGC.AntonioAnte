@@ -17,7 +17,7 @@ public sealed record PrepararMfaCommand(string Credencial, string VinculoNavegad
 }
 
 public sealed record CompletarMfaCommand(string Credencial, string VinculoNavegador,
-    string Codigo, string? RefreshTokenAnterior) : IRequest<ResultadoSesion>
+    string Codigo, string? RefreshTokenAnterior, bool UsarCodigoRecuperacion = false) : IRequest<MfaFinalizacionResultado>
 {
     public override string ToString() => nameof(CompletarMfaCommand);
 }
@@ -42,13 +42,13 @@ public sealed class CompletarMfaCommandValidator : AbstractValidator<CompletarMf
         RuleFor(x => x.Credencial).NotEmpty().Length(76);
         RuleFor(x => x.VinculoNavegador).NotEmpty().Length(43);
         // Los códigos de formato inválido de tamaño acotado también consumen intento.
-        RuleFor(x => x.Codigo).MaximumLength(32);
+        RuleFor(x => x.Codigo).MaximumLength(64);
     }
 }
 
 public sealed class MfaCommandsHandler :
     IRequestHandler<PrepararMfaCommand, ConfiguracionMfaResultado>,
-    IRequestHandler<CompletarMfaCommand, ResultadoSesion>, IRequestHandler<CancelarMfaCommand, bool>
+    IRequestHandler<CompletarMfaCommand, MfaFinalizacionResultado>, IRequestHandler<CancelarMfaCommand, bool>
 {
     private readonly ISecurityTransactionExecutor _executor;
     private readonly MfaDesafioService _desafios;
@@ -71,30 +71,30 @@ public sealed class MfaCommandsHandler :
         }, ct);
     }
 
-    public async Task<ResultadoSesion> Handle(CompletarMfaCommand request, CancellationToken ct)
+    public async Task<MfaFinalizacionResultado> Handle(CompletarMfaCommand request, CancellationToken ct)
     {
         var id = Identificar(request.Credencial);
-        var resultado = await _executor.ExecuteAsync<(ResultadoSesion? Sesion, ResultadoTotp Estado)>(
+        var resultado = await _executor.ExecuteAsync<(ResultadoSesion? Sesion, ResultadoTotp Estado, string[]? Codigos)>(
             id, async (db, manager, token) =>
         {
             var usuario = await manager.FindByIdAsync(id.ToString()) ?? throw Invalido();
             var mfa = await _desafios.CompletarAsync(db, manager, usuario,
-                request.Credencial, request.VinculoNavegador, request.Codigo, token);
+                request.Credencial, request.VinculoNavegador, request.Codigo, request.UsarCodigoRecuperacion, token);
             if (mfa.Resultado != ResultadoTotp.Valido)
-                return (null, mfa.Resultado); // confirmar contador antes de error HTTP
+                return (null, mfa.Resultado, null); // confirmar contador antes de error HTTP
 
             if (string.IsNullOrWhiteSpace(mfa.SelloActual))
                 throw new InvalidOperationException("No se pudo acreditar el sello de seguridad.");
             var prueba = new MfaSesionAcreditada(db, id, mfa.SelloActual, mfa.Recordarme);
             var sesion = await _sesiones.PrepararSesionMfaAsync(db, prueba,
                 request.RefreshTokenAnterior, token);
-            return (sesion, mfa.Resultado);
+            return (sesion, mfa.Resultado, mfa.CodigosRecuperacion);
         }, ct);
-        if (resultado.Sesion != null) return resultado.Sesion;
+        if (resultado.Sesion != null) return new MfaFinalizacionResultado(resultado.Sesion, resultado.Codigos);
         if (resultado.Estado is ResultadoTotp.IntentosAgotados or ResultadoTotp.Bloqueado)
             throw new AuthException("MFA_INTENTOS_AGOTADOS",
                 "No se puede continuar. Vuelva a iniciar sesión cuando termine el bloqueo del autenticador.", 429);
-        throw new AuthException("MFA_CODIGO_INVALIDO", "El código no es válido. Verifique el autenticador.", 400);
+        throw new AuthException("MFA_CODIGO_INVALIDO", "El código no es válido o ya fue utilizado.", 400);
     }
 
     public Task<bool> Handle(CancelarMfaCommand request, CancellationToken ct)

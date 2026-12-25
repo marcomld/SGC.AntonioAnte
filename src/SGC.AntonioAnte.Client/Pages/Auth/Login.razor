@@ -40,8 +40,8 @@
                 <div class="card-accent-bar"></div>
                 <div class="p-4 p-md-5">
                     <div class="text-center mb-4">
-                        <h3 class="fw-bold text-dark">@(mfaPendiente ? "Verificación en dos pasos" : "Bienvenido Funcionario")</h3>
-                        <p class="text-muted small">@(mfaPendiente ? "Confirma tu identidad con tu aplicación autenticadora." : "Ingresa tus credenciales auditadas para continuar.")</p>
+                        <h3 class="fw-bold text-dark">@(codigosRecuperacion != null ? "Códigos de recuperación" : mfaPendiente ? "Verificación en dos pasos" : "Bienvenido Funcionario")</h3>
+                        <p class="text-muted small">@(codigosRecuperacion != null ? "Guárdalos antes de continuar." : mfaPendiente ? "Confirma tu identidad con tu segundo factor." : "Ingresa tus credenciales auditadas para continuar.")</p>
                     </div>
                     @if (!string.IsNullOrEmpty(avisoMensaje))
                     {
@@ -60,7 +60,22 @@
                             </div>
                         </div>
                     }
-                    @if (mfaPendiente)
+                    @if (codigosRecuperacion != null)
+                    {
+                        <p class="small">Cada código permite un solo acceso junto con tu contraseña. Guárdalos fuera del navegador en un lugar seguro. Esta lista solo se muestra una vez.</p>
+                        <div class="border rounded p-3 mb-3 bg-light" aria-label="Códigos de recuperación">
+                            @foreach (var codigo in codigosRecuperacion)
+                            {
+                                <div><code class="text-dark text-break user-select-all">@codigo</code></div>
+                            }
+                        </div>
+                        <div class="form-check mb-3">
+                            <input type="checkbox" class="form-check-input" id="codigos-guardados" @bind="codigosGuardados" />
+                            <label class="form-check-label small" for="codigos-guardados">He guardado mis códigos en un lugar seguro.</label>
+                        </div>
+                        <button type="button" class="btn btn-primary w-100" disabled="@(!codigosGuardados)" @onclick="ContinuarConCodigos">Continuar al sistema</button>
+                    }
+                    else if (mfaPendiente)
                     {
                         @if (requiereEnrolamiento)
                         {
@@ -82,12 +97,18 @@
                             }
                         }
                         <p class="text-muted small text-center">Tiempo restante: @TiempoMfa</p>
+                        @if (!requiereEnrolamiento)
+                        {
+                            <button type="button" class="btn btn-link w-100 mb-2" @onclick="AlternarRecuperacion" disabled="@procesando">
+                                @(usarCodigoRecuperacion ? "Usar aplicación autenticadora" : "Usar un código de recuperación")
+                            </button>
+                        }
                         <EditForm Model="@codigoMfa" OnSubmit="VerificarMfa">
                             <div class="form-floating mb-3">
                                 <InputText id="codigo-mfa" class="form-control text-center" @bind-Value="codigoMfa.Codigo"
-                                           maxlength="6" inputmode="numeric" autocomplete="one-time-code"
-                                           placeholder="000000" disabled="@procesando" />
-                                <label for="codigo-mfa">Código de seis dígitos</label>
+                                           maxlength="@(usarCodigoRecuperacion ? 35 : 6)" inputmode="@(usarCodigoRecuperacion ? "text" : "numeric")" autocomplete="off"
+                                           placeholder="@(usarCodigoRecuperacion ? "Código de recuperación" : "000000")" spellcheck="false" disabled="@procesando" />
+                                <label for="codigo-mfa">@(usarCodigoRecuperacion ? "Código de recuperación" : "Código de seis dígitos")</label>
                             </div>
                             <div class="d-grid gap-2">
                                 <button type="submit" class="btn btn-primary btn-lg" disabled="@(procesando || (requiereEnrolamiento && configuracionMfa == null))">
@@ -197,6 +218,33 @@
     private string avisoMensaje = string.Empty;
     private bool procesando;
     private bool mfaPendiente;
+    private bool usarCodigoRecuperacion;
+    private string[]? codigosRecuperacion;
+    private bool codigosGuardados;
+    private Guid? sesionCodigos;
+
+    private void AlternarRecuperacion()
+    {
+        if (procesando || requiereEnrolamiento || !mfaPendiente) return;
+        usarCodigoRecuperacion = !usarCodigoRecuperacion;
+        codigoMfa.Codigo = string.Empty;
+        errorMensaje = string.Empty;
+    }
+    private void LimpiarCodigos()
+    {
+        if (codigosRecuperacion != null) Array.Clear(codigosRecuperacion);
+        codigosRecuperacion = null;
+        codigosGuardados = false;
+        sesionCodigos = null;
+    }
+    private void ContinuarConCodigos()
+    {
+        if (!codigosGuardados) return;
+        var sesionValida = SessionState.Sesion?.SesionId == sesionCodigos;
+        LimpiarCodigos();
+        if (sesionValida && SessionState.ObtenerAccessToken() != null) NavegarAlDestino();
+        else VolverAlLogin();
+    }
     private bool requiereEnrolamiento;
     private DateTimeOffset? mfaExpiraUtc;
     private Task? temporizadorMfa;
@@ -215,7 +263,26 @@
     private bool CuentaBloqueada => SegundosBloqueo > 0;
     private string TiempoBloqueo => $"{SegundosBloqueo / 60:D2}:{SegundosBloqueo % 60:D2}";
 
-    protected override void OnInitialized() => RecoveryState.Limpiar();
+    protected override void OnInitialized()
+    {
+        RecoveryState.Limpiar();
+        SessionState.EstadoCambiado += AlCambiarSesion;
+    }
+
+    private void AlCambiarSesion()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (disposed || codigosRecuperacion == null) return;
+            if (SessionState.Sesion?.SesionId != sesionCodigos)
+            {
+                LimpiarCodigos();
+                avisoMensaje = "La sesión cambió. Inicia sesión nuevamente.";
+                StateHasChanged();
+            }
+        });
+    }
 
     protected override void OnParametersSet()
     {
@@ -232,7 +299,7 @@
             }
         };
 
-        if (Reautenticar != "1" && Aviso != "clave-restablecida" && SessionState.ObtenerAccessToken() != null)
+        if (codigosRecuperacion == null && Reautenticar != "1" && Aviso != "clave-restablecida" && SessionState.ObtenerAccessToken() != null)
             NavegarAlDestino();
     }
 
@@ -308,22 +375,36 @@
     private async Task VerificarMfa()
     {
         if (procesando || disposed || !mfaPendiente) return;
-        if (codigoMfa.Codigo.Length != 6 || codigoMfa.Codigo.Any(c => c < '0' || c > '9'))
+        if (usarCodigoRecuperacion ? string.IsNullOrWhiteSpace(codigoMfa.Codigo) :
+            (codigoMfa.Codigo.Length != 6 || codigoMfa.Codigo.Any(c => c < '0' || c > '9')))
         {
-            errorMensaje = "Ingrese los seis dígitos de su aplicación autenticadora.";
+            errorMensaje = usarCodigoRecuperacion ? "Ingrese un código de recuperación." : "Ingrese los seis dígitos de su aplicación autenticadora.";
             return;
         }
         procesando = true;
         errorMensaje = string.Empty;
         try
         {
-            var res = await AuthService.VerificarMfaAsync(codigoMfa.Codigo, vida.Token);
+            var res = await AuthService.VerificarMfaAsync(codigoMfa.Codigo, vida.Token, usarCodigoRecuperacion);
             if (disposed) return;
             if (res.Exitoso && SessionState.ObtenerAccessToken() != null)
             {
                 configuracionMfa = null;
                 mfaPendiente = false;
-                NavegarAlDestino();
+                usarCodigoRecuperacion = false;
+                if (res.CodigosRecuperacion is { Length: > 0 })
+                {
+                    if (res.Tokens == null || SessionState.Sesion?.SesionId != res.Tokens.SesionId)
+                    {
+                        Array.Clear(res.CodigosRecuperacion);
+                        VolverAlLogin();
+                        avisoMensaje = "La sesión cambió. Inicia sesión nuevamente.";
+                        return;
+                    }
+                    sesionCodigos = res.Tokens.SesionId;
+                    codigosRecuperacion = res.CodigosRecuperacion;
+                }
+                else NavegarAlDestino();
                 return;
             }
             AplicarResultadoMfa(res);
@@ -373,6 +454,8 @@
         codigoMfa.Codigo = string.Empty;
         mfaPendiente = false;
         requiereEnrolamiento = false;
+        usarCodigoRecuperacion = false;
+        LimpiarCodigos();
         mfaExpiraUtc = null;
         errorMensaje = string.Empty;
     }
@@ -444,9 +527,11 @@
     {
         if (disposed) return;
         disposed = true;
+        SessionState.EstadoCambiado -= AlCambiarSesion;
         AuthService.DescartarMfaLocal();
         configuracionMfa = null;
         codigoMfa.Codigo = string.Empty;
+        LimpiarCodigos();
         vida.Cancel();
         vida.Dispose();
         credenciales.Password = string.Empty;

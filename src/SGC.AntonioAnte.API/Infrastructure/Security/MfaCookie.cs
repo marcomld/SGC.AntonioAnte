@@ -7,11 +7,11 @@ public static class MfaCookie
 {
     private const string Nombre = "__Secure-SGC-Mfa";
     private const string Ruta = "/api/v1/seguridad/auth";
-    // Mismo modelo cross-origin HTTPS que el AuthClient existente. Las rutas
+    // Mismo modelo HTTPS same-site que RefreshTokenCookie. Las rutas
     // que leen esta cookie requieren Origin permitido + X-SGC-Auth.
     private static CookieOptions Opciones() => new()
     {
-        HttpOnly = true, Secure = true, SameSite = SameSiteMode.None,
+        HttpOnly = true, Secure = true, SameSite = SameSiteMode.Strict,
         Path = Ruta, IsEssential = true
     };
 

@@ -18,8 +18,9 @@ public sealed class MfaCodigoDto
 {
     [Required, StringLength(76, MinimumLength = 76)]
     public string Credencial { get; set; } = string.Empty;
-    [StringLength(32)]
+    [StringLength(64)]
     public string Codigo { get; set; } = string.Empty;
+    public bool UsarCodigoRecuperacion { get; set; }
 }
 public sealed class MfaConfiguracionDto
 {

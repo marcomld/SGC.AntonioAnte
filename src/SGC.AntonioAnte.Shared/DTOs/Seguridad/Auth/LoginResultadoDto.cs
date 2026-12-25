@@ -15,6 +15,7 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
         public MfaConfiguracionDto? ConfiguracionMfa { get; set; }
 
         public TokenResponseDto? Tokens { get; set; }
+        public string[]? CodigosRecuperacion { get; set; }
 
         public int StatusCode { get; set; }
 

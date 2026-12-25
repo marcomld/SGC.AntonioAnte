@@ -25,6 +25,7 @@ public sealed class MfaDesafioService
     private const string Nombre = "Desafio.v1";
     private static readonly TimeSpan Vigencia = TimeSpan.FromMinutes(5);
     private readonly MfaTotpService _totp;
+    private readonly MfaRecuperacionService _recuperacion;
     private readonly IDataProtector _protector;
     private readonly ICurrentUserService _current;
 
@@ -35,10 +36,11 @@ public sealed class MfaDesafioService
         public override string ToString() => nameof(Estado);
     }
 
-    public MfaDesafioService(MfaTotpService totp, IDataProtectionProvider dataProtection,
+    public MfaDesafioService(MfaTotpService totp, MfaRecuperacionService recuperacion, IDataProtectionProvider dataProtection,
         ICurrentUserService current)
     {
         _totp = totp;
+        _recuperacion = recuperacion;
         _protector = dataProtection.CreateProtector("SGC.Mfa.Desafio.v1");
         _current = current;
     }
@@ -91,14 +93,18 @@ public sealed class MfaDesafioService
 
     internal async Task<MfaDesafioResultado> CompletarAsync(IApplicationDbContext db,
         UserManager<Usuario> manager, Usuario usuario, string? credencial, string? vinculo,
-        string? codigo, CancellationToken ct)
+        string? codigo, bool usarCodigoRecuperacion, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var estado = await LeerAutorizadoAsync(manager, usuario, credencial, vinculo);
         var prueba = Prueba(usuario, estado);
+        // El primer enrolamiento siempre acredita un TOTP nuevo.
+        if (estado.Enrolar && usarCodigoRecuperacion)
+            throw new AuthException("MFA_CODIGO_INVALIDO", "Confirme primero el autenticador.", 400);
         var resultado = estado.Enrolar
             ? await _totp.ConfirmarEnrolamientoAsync(db, manager, usuario, prueba, codigo, ct)
-            : await _totp.VerificarAsync(db, manager, usuario, prueba, codigo, ct);
+            : await _totp.VerificarAsync(db, manager, usuario, prueba, codigo, ct,
+                usarCodigoRecuperacion ? _recuperacion : null);
 
         if (resultado == ResultadoTotp.Valido)
         {
@@ -106,7 +112,9 @@ public sealed class MfaDesafioService
             // En enrolamiento se emplea el nuevo sello actualizado por MfaTotpService.
             ExigirIdentity(await manager.RemoveAuthenticationTokenAsync(usuario, Proveedor, Nombre));
             Auditar(db, usuario.Id, AuditActions.MfaDesafioConsumido, "Segundo factor acreditado.");
-            return new MfaDesafioResultado(resultado, usuario.SecurityStamp, estado.Recordarme);
+            var codigos = usarCodigoRecuperacion ? null :
+                await _recuperacion.GenerarSiAusenteAsync(db, manager, usuario, ct);
+            return new MfaDesafioResultado(resultado, usuario.SecurityStamp, estado.Recordarme, codigos);
         }
         if (resultado is ResultadoTotp.IntentosAgotados or ResultadoTotp.Bloqueado)
             ExigirIdentity(await manager.RemoveAuthenticationTokenAsync(usuario, Proveedor, Nombre));
