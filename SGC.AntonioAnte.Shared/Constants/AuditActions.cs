@@ -51,6 +51,11 @@ namespace SGC.AntonioAnte.Shared.Constants
         public const string ActualizarFichaCatastral = "ACTUALIZAR_FICHA_CATASTRAL";
         public const string EliminarPredio = "ELIMINAR_PREDIO";
         public const string SolicitarRestablecimientoAdmin = "SOLICITAR_RESTABLECIMIENTO_ADMIN";
+        public const string MfaEnrolamientoIniciado = "MFA_ENROLAMIENTO_INICIADO";
+        public const string MfaActivado = "MFA_ACTIVADO";
+        public const string MfaVerificado = "MFA_VERIFICADO";
+        public const string MfaCodigoRechazado = "MFA_CODIGO_RECHAZADO";
+        public const string MfaIntentosAgotados = "MFA_INTENTOS_AGOTADOS";
         public const string CorregirCorreoPendiente = "CORREGIR_CORREO_PENDIENTE";
         public const string SolicitarActivacion = "SOLICITAR_ACTIVACION";
         public const string ActivarCredenciales = "ACTIVAR_CREDENCIALES";
