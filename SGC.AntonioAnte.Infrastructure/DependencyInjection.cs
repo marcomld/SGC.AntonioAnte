@@ -62,19 +62,22 @@ namespace SGC.AntonioAnte.Infrastructure
             // 2. Configuración de ASP.NET Core Identity (Nuestras entidades personalizadas)
             services.AddIdentity<Usuario, Rol>(options =>
             {
-                // Políticas de Seguridad para el GAD Antonio Ante
+                // Políticas de seguridad
                 options.Password.RequireDigit = true;
                 options.Password.RequireLowercase = true;
                 options.Password.RequireUppercase = true;
                 options.Password.RequireNonAlphanumeric = true;
                 options.Password.RequiredLength = 8;
+
+                // Configuración del usuario
                 options.User.RequireUniqueEmail = true;
 
-                // =========================================================================
-                // ARQUITECTURA: FORZAR TOKEN DE 6 DÍGITOS PARA RESTABLECER CONTRASEÑA
-                // =========================================================================
-                options.Tokens.PasswordResetTokenProvider = TokenOptions.DefaultProvider;
-                // =========================================================================
+                // Confirmación obligatoria del correo
+                options.SignIn.RequireConfirmedEmail = true;
+
+                // Proveedor de tokens
+                options.Tokens.PasswordResetTokenProvider =
+                    TokenOptions.DefaultProvider;
             })
             .AddEntityFrameworkStores<ApplicationDbContext>()
             .AddDefaultTokenProviders();

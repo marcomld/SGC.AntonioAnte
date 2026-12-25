@@ -135,7 +135,6 @@
                         @foreach (var funcionario in resultadoPaginado.Items)
                         {
                             var bloqueoCorreo = MotivoCorreo(funcionario);
-                            var accionCorreo = funcionario.TienePassword ? "Verificar correo" : "Reenviar activación";
                             <tr @key="funcionario.Id" class="funcionario-row @(funcionario.EstadoActivo ? "" : "table-light opacity-75")">
                                 <td class="ps-4 py-3">
                                     <div class="d-flex align-items-center gap-3">
@@ -152,17 +151,29 @@
                                 <td class="py-3">
                                     <a href="mailto:@funcionario.Email" class="text-decoration-none">@funcionario.Email</a>
                                     <div class="sgc-correo-accion">
-                                        @if (funcionario.EmailConfirmed)
+                                        @if (funcionario.EmailConfirmed && !string.IsNullOrWhiteSpace(funcionario.Email))
                                         {
                                             <span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Correo verificado</span>
                                         }
-                                        @if ((!funcionario.TienePassword || !funcionario.EmailConfirmed) && PuedeSolicitarCorreo(funcionario))
+                                        @if (funcionario.TienePassword && (!funcionario.EmailConfirmed || string.IsNullOrWhiteSpace(funcionario.Email)))
+                                        {
+                                            <span class="text-warning-emphasis">
+                                                @(string.IsNullOrWhiteSpace(funcionario.Email)
+                                                    ? "Correo no disponible. Contactar a Sistemas."
+                                                    : "Acceso pendiente: recuperar contraseña desde el login.")
+                                            </span>
+                                        }
+                                        else if (!funcionario.TienePassword && funcionario.EmailConfirmed)
+                                        {
+                                            <span class="text-warning-emphasis">Estado de cuenta inconsistente. Contactar a Sistemas.</span>
+                                        }
+                                        @if (PuedeSolicitarCorreo(funcionario))
                                         {
                                             @if (bloqueoCorreo == null)
                                             {
                                                 <button type="button" class="sgc-enviar" disabled="@enviandoCorreo"
                                                         @onclick="() => AbrirSolicitud(funcionario)" aria-haspopup="dialog">
-                                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>@accionCorreo
+                                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>Reenviar activación
                                                 </button>
                                             }
                                             else
@@ -721,21 +732,14 @@
             <div class="modal-content rounded-4 border-0 shadow-lg">
                 <div class="modal-header border-0 px-4 pt-4 pb-2">
                     <h2 id="titulo-envio" class="h5 fw-bold mb-0">
-                        <i class="bi bi-envelope text-primary me-2"></i>@(persona.TienePassword ? "Verificar correo" : "Reenviar activación")
+                        <i class="bi bi-envelope text-primary me-2"></i>Reenviar activación
                     </h2>
                     <button type="button" class="btn-close" aria-label="Cerrar" @onclick="CerrarSolicitud" disabled="@enviandoCorreo"></button>
                 </div>
                 <div class="modal-body px-4">
                     <strong>@persona.Nombres @persona.Apellidos</strong>
                     <div class="text-primary text-break mb-3">@persona.Email</div>
-                    @if (persona.TienePassword)
-                    {
-                        <p class="small mb-0">El funcionario debe iniciar sesión y abrir <strong>Verificar mi correo</strong> en el menú de su nombre para ingresar el código. Su contraseña seguirá siendo la misma.</p>
-                    }
-                    else
-                    {
-                        <p class="small mb-0">El funcionario deberá abrir el enlace recibido en su correo institucional para establecer su primera contraseña. Si el enlace ha expirado, puede solicitar uno nuevo.</p>
-                    }
+                    <p class="small mb-0">El funcionario deberá abrir el enlace recibido en su correo institucional para establecer su primera contraseña. Si el enlace ha expirado, puede solicitar uno nuevo.</p>
                     @if (!string.IsNullOrEmpty(mensajeEnvio))
                     {
                         <div class="alert @(solicitudAceptada ? "alert-success" : "alert-warning") small mt-3 mb-0" role="status">@mensajeEnvio</div>
@@ -747,8 +751,8 @@
                     </button>
                     @if (!solicitudAceptada)
                     {
-                        <button type="button" class="btn btn-primary" disabled="@enviandoCorreo" @onclick="EnviarCodigo">
-                            @(enviandoCorreo ? "Enviando…" : (persona.TienePassword ? "Enviar código" : "Enviar enlace"))
+                        <button type="button" class="btn btn-primary" disabled="@enviandoCorreo" @onclick="EnviarEnlaceActivacion">
+                            @(enviandoCorreo ? "Enviando…" : "Enviar enlace")
                         </button>
                     }
                 </div>
@@ -927,8 +931,8 @@
     private bool PuedeCambiarEstado(UsuarioResponseDto u) => !EsProtegido(u) &&
         u.Id != accesos.UsuarioId && accesos.Administrar(u.EstadoActivo
             ? Permissions.Usuarios.Desactivacion : Permissions.Usuarios.Activacion);
-    private bool PuedeSolicitarCorreo(UsuarioResponseDto u) => accesos.Administrar(u.TienePassword
-        ? Permissions.Usuarios.SolicitarVerificacion : Permissions.Usuarios.ReenviarActivacion);
+    private bool PuedeSolicitarCorreo(UsuarioResponseDto u) =>
+        !u.TienePassword && !u.EmailConfirmed && accesos.Administrar(Permissions.Usuarios.ReenviarActivacion);
 
     private bool mostrarModalCrear = false;
     private bool procesandoModalCrear = false;
@@ -1215,7 +1219,7 @@
     private static string? MotivoCorreo(UsuarioResponseDto u)
     {
         if (!u.EstadoActivo) return "Cuenta inactiva";
-        if (EsProtegido(u)) return u.TienePassword ? "Verificación desde el perfil" : "Activación desde el inicio de sesión";
+        if (EsProtegido(u)) return "Activación desde el inicio de sesión";
         if (string.IsNullOrWhiteSpace(u.Email)) return "Falta el correo";
         return null;
     }
@@ -1231,7 +1235,7 @@
 
     private void AbrirSolicitud(UsuarioResponseDto u)
     {
-        if (!PuedeSolicitarCorreo(u) || enviandoCorreo || MotivoCorreo(u) != null || (u.EmailConfirmed && u.TienePassword)) return;
+        if (!PuedeSolicitarCorreo(u) || enviandoCorreo || MotivoCorreo(u) != null) return;
         destinatario = u;
         mensajeEnvio = string.Empty;
         solicitudAceptada = false;
@@ -1260,18 +1264,21 @@
         if (!enviandoCorreo) destinatario = null;
     }
 
-    private async Task EnviarCodigo()
+    private async Task EnviarEnlaceActivacion()
     {
-        await ActualizarAccesosAsync();
-        var u = destinatario;
-        if (u == null || !PuedeSolicitarCorreo(u) || enviandoCorreo || solicitudAceptada || MotivoCorreo(u) != null) return;
+        if (enviandoCorreo || solicitudAceptada) return;
         enviandoCorreo = true;
         mensajeEnvio = string.Empty;
         try
         {
-            var resultado = u.TienePassword
-                ? await UsuarioService.SolicitarVerificacionCorreoAsync(u.Id)
-                : await UsuarioService.SolicitarActivacionAsync(u.Id);
+            await ActualizarAccesosAsync();
+            var u = destinatario;
+            if (u == null || !PuedeSolicitarCorreo(u) || MotivoCorreo(u) != null)
+            {
+                mensajeEnvio = "La activación no está disponible. Actualice el listado.";
+                return;
+            }
+            var resultado = await UsuarioService.SolicitarActivacionAsync(u.Id);
             solicitudAceptada = resultado.Exitoso;
             mensajeEnvio = resultado.Mensaje;
             if (solicitudAceptada)
@@ -1280,6 +1287,7 @@
                 enfocarDialogo = true;
             }
         }
+        catch (Exception) { mensajeEnvio = "No se pudo confirmar el envío. Consulte el estado antes de repetir."; }
         finally { enviandoCorreo = false; }
     }
 

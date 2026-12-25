@@ -20,7 +20,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies
             if (!id.HasValue || !sid.HasValue)
                 throw new AuthException(AuthErrorCodes.TokenInvalido, "No existe una identidad autenticada.", 401);
             var actor = await manager.FindByIdAsync(id.Value.ToString());
-            if (actor == null || !actor.EstadoActivo || await manager.IsLockedOutAsync(actor))
+            if (actor == null || !actor.EstadoActivo || !actor.EmailConfirmed ||
+                string.IsNullOrWhiteSpace(actor.Email) || string.IsNullOrWhiteSpace(actor.SecurityStamp) ||
+                !await manager.HasPasswordAsync(actor) || await manager.IsLockedOutAsync(actor))
                 throw new AuthException(AuthErrorCodes.AccesoDenegado, "La cuenta administrativa no está autorizada.", 403);
             var ahora = DateTime.UtcNow;
             if (!await context.SesionesUsuario.AsNoTracking().AnyAsync(s => s.Id == sid.Value &&

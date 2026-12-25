@@ -214,8 +214,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                                          x.UsuarioId == actorAdministrativoId.Value,
                                     ct);
 
-                            if (actor == null || !actor.EstadoActivo ||
-                                sesionActor == null ||
+                            if (actor == null || !actor.EstadoActivo || !actor.EmailConfirmed ||
+                                string.IsNullOrWhiteSpace(actor.Email) || string.IsNullOrWhiteSpace(actor.SecurityStamp) ||
+                                !await userManager.HasPasswordAsync(actor) || sesionActor == null ||
                                 sesionActor.FechaRevocacion.HasValue ||
                                 sesionActor.FechaExpiracion <= ahora ||
                                 !string.Equals(sesionActor.SecurityStamp,

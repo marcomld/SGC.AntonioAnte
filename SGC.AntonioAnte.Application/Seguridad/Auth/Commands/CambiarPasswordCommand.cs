@@ -76,7 +76,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 var sesion = await context.SesionesUsuario.AsNoTracking()
                     .SingleOrDefaultAsync(s => s.Id == sesionId.Value && s.UsuarioId == usuarioId.Value, ct);
 
-                if (usuario == null || !usuario.EstadoActivo || sesion == null ||
+                if (usuario == null || !usuario.EstadoActivo || !usuario.EmailConfirmed ||
+                    string.IsNullOrWhiteSpace(usuario.Email) || string.IsNullOrWhiteSpace(usuario.SecurityStamp) ||
+                    !await manager.HasPasswordAsync(usuario) || sesion == null ||
                     sesion.FechaRevocacion.HasValue || sesion.FechaExpiracion <= ahora ||
                     !string.Equals(sesion.SecurityStamp, usuario.SecurityStamp, StringComparison.Ordinal))
                     throw new AuthException("SESION_REVOCADA", "La sesión dejó de estar autorizada.", 401);

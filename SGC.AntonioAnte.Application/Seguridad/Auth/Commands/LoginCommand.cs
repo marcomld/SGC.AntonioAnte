@@ -97,11 +97,11 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion
                 return (null, new AuthException(AuthErrorCodes.CuentaInactiva,
                     "El acceso al sistema se encuentra deshabilitado.", 403));
             }
-            if (manager.Options.SignIn.RequireConfirmedEmail && !usuario.EmailConfirmed)
+            if (!usuario.EmailConfirmed || string.IsNullOrWhiteSpace(usuario.Email))
             {
-                Auditar(context, usuario.Id, AuditActions.LoginFallido, "Correo pendiente de verificación.");
+                Auditar(context, usuario.Id, AuditActions.LoginFallido, "Correo institucional ausente o pendiente de verificación.");
                 return (null, new AuthException("CORREO_NO_VERIFICADO",
-                    "Verifique su correo mediante la opción de activación o recuperación de contraseña.", 403));
+                    "Su correo institucional no está confirmado. Use «¿Olvidaste tu contraseña?» con su correo registrado para verificarlo y establecer una nueva contraseña. Si no tiene acceso a ese buzón, contacte a Sistemas.", 403));
             }
             ComprobarResultadoIdentity(await manager.ResetAccessFailedCountAsync(usuario));
             return (usuario.SecurityStamp ?? string.Empty, null);

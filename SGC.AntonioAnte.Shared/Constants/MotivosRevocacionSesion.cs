@@ -9,6 +9,7 @@ public static class MotivosRevocacionSesion
     public const string RestablecimientoAdministrativo = "RESTABLECIMIENTO_ADMINISTRATIVO";
     public const string UsuarioDesactivado = "USUARIO_DESACTIVADO";
     public const string CambioCorreo = "CAMBIO_CORREO";
+    public const string CorreoNoVerificado = "CORREO_NO_VERIFICADO";
     public const string CambioDepartamento = "CAMBIO_DEPARTAMENTO";
     public const string CambioRoles = "CAMBIO_ROLES";
     public const string CambioPermisos = "CAMBIO_PERMISOS";
@@ -28,6 +29,7 @@ public static class MotivosRevocacionSesion
         RestablecimientoAdministrativo or
         UsuarioDesactivado or
         CambioCorreo or
+        CorreoNoVerificado or
         CambioDepartamento or
         CambioRoles or
         CambioPermisos or

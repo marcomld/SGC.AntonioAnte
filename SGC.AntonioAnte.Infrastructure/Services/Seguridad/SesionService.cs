@@ -76,6 +76,10 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     if (usuario == null ||
                         !usuario.EstadoActivo ||
+                        !usuario.EmailConfirmed ||
+                        string.IsNullOrWhiteSpace(usuario.Email) ||
+                        string.IsNullOrWhiteSpace(usuario.PasswordHash) ||
+                        string.IsNullOrWhiteSpace(usuario.SecurityStamp) ||
                         usuario.SecurityStamp !=
                             securityStampVerificado ||
                         (usuario.LockoutEnabled &&
@@ -303,6 +307,13 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     }
                     catch (AuthException ex)
                     {
+                        // Sesiones históricas sin correo confirmado: no rotar ni emitir JWT.
+                        // Persistir la revocación dentro del bloqueo si aún estaban vigentes.
+                        if ((!sesion.Usuario.EmailConfirmed || string.IsNullOrWhiteSpace(sesion.Usuario.Email)) &&
+                            !sesion.FechaRevocacion.HasValue && sesion.FechaExpiracion > ahora)
+                        {
+                            Revocar(db, sesion, MotivosRevocacionSesion.CorreoNoVerificado, ahora, null);
+                        }
                         RegistrarAuditoria(db, sesion.UsuarioId, AuditActions.RefreshRechazado,
                             sesion.Id, "Renovación rechazada: sesión sin vigencia o autorización.", ahora, null);
                         return (null, ex);
@@ -458,6 +469,10 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     x.FechaRevocacion == null &&
                     x.FechaExpiracion > ahora &&
                     x.Usuario.EstadoActivo &&
+                    x.Usuario.EmailConfirmed &&
+                    !string.IsNullOrWhiteSpace(x.Usuario.Email) &&
+                    !string.IsNullOrWhiteSpace(x.Usuario.PasswordHash) &&
+                    !string.IsNullOrWhiteSpace(x.Usuario.SecurityStamp) &&
                     x.SecurityStamp == x.Usuario.SecurityStamp,
                     cancellationToken);
         }
@@ -714,6 +729,10 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             }
 
             if (!usuario.EstadoActivo ||
+                !usuario.EmailConfirmed ||
+                string.IsNullOrWhiteSpace(usuario.Email) ||
+                string.IsNullOrWhiteSpace(usuario.PasswordHash) ||
+                string.IsNullOrWhiteSpace(usuario.SecurityStamp) ||
                 sesion.SecurityStamp != usuario.SecurityStamp)
             {
                 throw new AuthException(

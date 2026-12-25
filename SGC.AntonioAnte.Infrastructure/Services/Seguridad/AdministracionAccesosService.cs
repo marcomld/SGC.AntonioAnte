@@ -745,7 +745,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             var actor = await userManager
                 .FindByIdAsync(actorId.Value.ToString());
 
-            if (actor == null || !actor.EstadoActivo || string.IsNullOrWhiteSpace(actor.SecurityStamp) || await userManager.IsLockedOutAsync(actor))
+            if (actor == null || !actor.EstadoActivo || !actor.EmailConfirmed ||
+                string.IsNullOrWhiteSpace(actor.Email) || string.IsNullOrWhiteSpace(actor.SecurityStamp) ||
+                !await userManager.HasPasswordAsync(actor) || await userManager.IsLockedOutAsync(actor))
             {
                 throw AccesoDenegado(
                     "La cuenta administrativa no está autorizada.");
