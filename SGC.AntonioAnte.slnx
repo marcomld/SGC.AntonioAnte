@@ -1,42 +1,41 @@
 <Solution>
   <Folder Name="/docs/">
-    <File Path="../../../OneDrive/Escritorio/docs/6_Diseno_BD_M4_Avaluos.md" />
-    <File Path="../../../OneDrive/Escritorio/docs/7_Plan_Maestro_M4_Avaluos.md" />
-    <File Path="1_Plan_Maestro.md" />
-    <File Path="2_Historias_Usuario_M1.md" />
-    <File Path="3_Estandares_Git_y_Codigo.md" />
-    <File Path="4_Diseno_BD_M2_FichaCatastral.md" />
-    <File Path="5_Historias_Usuario_M2.md" />
-    <File Path="Manual_Estandares_Codigo_Arquitectura_SGC_AntonioAnte.md" />
-    <File Path="Manual_Estandarizacion_Acciones_Auditoria_Badges.md" />
+    <File Path="docs/1_Plan_Maestro.md" />
+    <File Path="docs/3_Estandares_Git_y_Codigo.md" />
+    <File Path="docs/Manual_Estandares_Codigo_Arquitectura_SGC_AntonioAnte.md" />
+    <File Path="docs/Manual_Referencia_Tecnica_SGC.md" />
   </Folder>
   <Folder Name="/docs/M1_Seguridad/">
-    <File Path="../../../OneDrive/Escritorio/Codigo/SGC_AntonioAnte_Fase13_8/Seguimiento.md" />
-    <File Path="Arquitectura_Solucion_SGC_M1.md" />
-    <File Path="Manual_Seguridad_M1_v1.md" />
-    <File Path="Manual_Seguridad_M1_v2.md" />
-    <File Path="PENDIENTE_POLITICAS_AUTORIZACION.md" />
+    <File Path="docs/M1_Seguridad/2_Historias_Usuario_M1.md" />
+    <File Path="docs/M1_Seguridad/Arquitectura_Solucion_SGC_M1.md" />
+    <File Path="docs/M1_Seguridad/Manual_Estandarizacion_Acciones_Auditoria_Badges.md" />
+    <File Path="docs/M1_Seguridad/Manual_Seguridad_M1_v1.md" />
+    <File Path="docs/M1_Seguridad/Manual_Seguridad_M1_v2.md" />
+    <File Path="docs/M1_Seguridad/PENDIENTE_POLITICAS_AUTORIZACION.md" />
   </Folder>
   <Folder Name="/docs/M2_Catastro/">
-    <File Path="Plan Maestro de Desarrollo Frontend UI-UX.md" />
-    <File Path="Plan_Maestro_Modulo_2_Backend.md" />
-    <File Path="Resumen_Modulo2_Ficha_Catastral_Core_MVP-v2.md" />
+    <File Path="docs/M2_Catastro/4_Diseno_BD_M2_FichaCatastral.md" />
+    <File Path="docs/M2_Catastro/5_Historias_Usuario_M2.md" />
+    <File Path="docs/M2_Catastro/Plan Maestro de Desarrollo Frontend UI-UX.md" />
+    <File Path="docs/M2_Catastro/Plan_Maestro_Modulo_2_Backend.md" />
+    <File Path="docs/M2_Catastro/Resumen_Modulo2_Ficha_Catastral_Core_MVP-v2.md" />
   </Folder>
   <Folder Name="/docs/M3_VisorGIS/">
-    <File Path="../../../OneDrive/Escritorio/docs/Plan_Maestro_Módulo_3_Visor_Geoespacial.md" />
-    <File Path="Plan_Maestro_Módulo_3_Visor_Geoespacial.md" />
+    <File Path="docs/M3_VisorGIS/Plan Maestro Modulo 3 - Visor Geoespacial (ArcGIS).md" />
+    <File Path="docs/M3_VisorGIS/Plan_Maestro_Módulo_3_Visor_Geoespacial.md" />
+    <File Path="docs/M3_VisorGIS/Resumen_Modulo_3_Visor_GIS.md" />
   </Folder>
   <Folder Name="/docs/M4_Avaluos/">
-    <File Path="../../../OneDrive/Escritorio/docs/6_Diseno_BD_M4_Avaluos.md" />
-    <File Path="../../../OneDrive/Escritorio/docs/7_Plan_Maestro_M4_Avaluos.md" />
-    <File Path="Resumen Módulo 4 - Motor de Valoración y Liquidación (MVP).md" />
+    <File Path="docs/M4_Avaluos/6_Diseno_BD_M4_Avaluos.md" />
+    <File Path="docs/M4_Avaluos/7_Plan_Maestro_M4_Avaluos.md" />
+    <File Path="docs/M4_Avaluos/Resumen Módulo 4 - Motor de Valoración y Liquidación (MVP).md" />
   </Folder>
   <Folder Name="/src/">
-    <Project Path="SGC.AntonioAnte.API/SGC.AntonioAnte.API.csproj" Id="b5fe65c6-86b6-4bc4-a8c7-823418a27c93" />
-    <Project Path="SGC.AntonioAnte.Application/SGC.AntonioAnte.Application.csproj" Id="469a5d98-36c6-4337-b216-449240e9095c" />
-    <Project Path="SGC.AntonioAnte.Client/SGC.AntonioAnte.Client.csproj" Id="92a36f42-e669-47be-a586-b1575338f115" />
-    <Project Path="SGC.AntonioAnte.Domain/SGC.AntonioAnte.Domain.csproj" Id="2db4c61e-4557-4d97-8cbb-72051d73842e" />
-    <Project Path="SGC.AntonioAnte.Infrastructure/SGC.AntonioAnte.Infrastructure.csproj" Id="e8e57c75-302f-46a3-a60d-ca1a5efa6e95" />
-    <Project Path="SGC.AntonioAnte.Shared/SGC.AntonioAnte.Shared.csproj" Id="905fae62-1780-4aa8-b3d6-70be137775f7" />
+    <Project Path="src/SGC.AntonioAnte.API/SGC.AntonioAnte.API.csproj" Id="b5fe65c6-86b6-4bc4-a8c7-823418a27c93" />
+    <Project Path="src/SGC.AntonioAnte.Application/SGC.AntonioAnte.Application.csproj" Id="469a5d98-36c6-4337-b216-449240e9095c" />
+    <Project Path="src/SGC.AntonioAnte.Client/SGC.AntonioAnte.Client.csproj" Id="92a36f42-e669-47be-a586-b1575338f115" />
+    <Project Path="src/SGC.AntonioAnte.Domain/SGC.AntonioAnte.Domain.csproj" Id="2db4c61e-4557-4d97-8cbb-72051d73842e" />
+    <Project Path="src/SGC.AntonioAnte.Infrastructure/SGC.AntonioAnte.Infrastructure.csproj" Id="e8e57c75-302f-46a3-a60d-ca1a5efa6e95" />
+    <Project Path="src/SGC.AntonioAnte.Shared/SGC.AntonioAnte.Shared.csproj" Id="905fae62-1780-4aa8-b3d6-70be137775f7" />
   </Folder>
 </Solution>
