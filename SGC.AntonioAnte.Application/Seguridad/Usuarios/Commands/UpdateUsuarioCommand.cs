@@ -125,7 +125,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 request.Id,
                 async (context, userManager, ct) =>
                 {
-                    await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
+                    await context.BloquearGestionDepartamentosAsync(ct);
+                    var actorAdministrativo = await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
+                    await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actorAdministrativo, Permissions.Usuarios.Edicion);
 
                     // =====================================
                     // 1. CONSULTAR FUNCIONARIO
@@ -194,6 +196,13 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     var cambioDepartamento =
                         usuario.DepartamentoId !=
                             request.DepartamentoId;
+
+                    // Validar campos realmente modificados dentro de la transacción.
+                    if (cambioDepartamento)
+                        await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actorAdministrativo, Permissions.Usuarios.CambiarDepartamento);
+
+                    if (cambioEmail)
+                        await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actorAdministrativo, Permissions.Usuarios.CambiarCorreo);
 
                     if (!cambioNombres &&
                         !cambioApellidos &&
@@ -349,9 +358,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                                     EntidadId =
                                         usuario.Id.ToString(),
 
-                                    DatosAdicionales =
+                                    DatosAdicionales = AuditDetail.Verificado(
                                         "Recuperación invalidada " +
-                                        $"por modificación de seguridad: {motivo}.",
+                                        $"por modificación de seguridad: {motivo}."),
 
                                     DireccionIp =
                                         _currentUserService.IpAddress,

@@ -1,4 +1,4 @@
-﻿using FluentValidation;
+using FluentValidation;
 using MediatR;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -25,7 +25,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
     public record ValidarOtpCommand(
         string Email,
         string Codigo
-    ) : IRequest<ValidarOtpResultadoDto>;
+    ) : IRequest<ValidarOtpResultadoDto>
+    {
+        public override string ToString() => nameof(ValidarOtpCommand);
+    }
 
     // =====================================================
     // 2. VALIDATOR
@@ -109,7 +112,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 await _userManager.FindByEmailAsync(email);
 
             if (usuarioLocalizado == null ||
-                !usuarioLocalizado.EstadoActivo)
+                !usuarioLocalizado.EstadoActivo ||
+                !await _userManager.HasPasswordAsync(usuarioLocalizado))
             {
                 return Fallo();
             }
@@ -138,7 +142,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                     if (usuario == null ||
                         usuario.Id != usuarioId ||
-                        !usuario.EstadoActivo)
+                        !usuario.EstadoActivo ||
+                        !await userManager.HasPasswordAsync(usuario))
                     {
                         return Fallo();
                     }
@@ -290,6 +295,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                                 "Solicite un nuevo código.");
                         }
 
+                        RegistrarAuditoria(context, usuarioId, AuditActions.OtpValidacionFallida,
+                            $"Código incorrecto. Intentos restantes: {intentosRestantes}.");
                         // No lanzar excepción.
                         // Debemos confirmar el intento fallido.
 
@@ -353,7 +360,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         {
             context.Auditorias.Add(new Auditoria
             {
-                UsuarioId = usuarioId,
+                UsuarioId = null, // El titular del desafío no equivale a identidad autenticada.
 
                 Accion = accion,
 
@@ -361,7 +368,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                 EntidadId = usuarioId.ToString(),
 
-                DatosAdicionales = detalle,
+                DatosAdicionales = AuditDetail.Verificado(detalle),
 
                 DireccionIp =
                     _currentUserService.IpAddress,

@@ -9,6 +9,7 @@ using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Models;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Policies;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Settings;
+using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Shared.Constants;
 using System;
@@ -33,6 +34,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         public string? SecurityStampEsperado { get; init; }
 
         public bool InvitacionInicial { get; init; }
+
+        public override string ToString() => nameof(ForgotPasswordCommand);
     }
 
     // =====================================================
@@ -102,6 +105,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
             ForgotPasswordCommand request,
             CancellationToken cancellationToken)
         {
+            if (request.InvitacionInicial) return true; // La activación tiene su propio enlace.
             var email = request.Email.Trim();
 
             var esAdministrativa = request.UsuarioEsperadoId.HasValue;
@@ -136,7 +140,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 await _userManager.FindByEmailAsync(email);
 
             if (usuarioLocalizado == null ||
-                !usuarioLocalizado.EstadoActivo)
+                !usuarioLocalizado.EstadoActivo ||
+                !await _userManager.HasPasswordAsync(usuarioLocalizado))
             {
                 // Respuesta genérica.
                 return true;
@@ -152,8 +157,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
             var usuarioId = usuarioLocalizado.Id;
 
             // Mantener el actor y el recurso separados en auditoría.
-            // Se conserva la atribución histórica de la recuperación pública.
-            var actorAuditoriaId = actorAdministrativoId ?? usuarioId;
+            // La recuperación pública no prueba quién solicitó el código.
+            Guid? actorAuditoriaId = actorAdministrativoId;
 
             // Generar valores estables fuera del bloque
             // transaccional reintentable.
@@ -179,7 +184,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                         if (usuario == null ||
                             usuario.Id != usuarioId ||
-                            !usuario.EstadoActivo)
+                            !usuario.EstadoActivo ||
+                        !await userManager.HasPasswordAsync(usuario))
                         {
                             return null;
                         }
@@ -220,6 +226,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                             {
                                 return null;
                             }
+                            await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actor,
+                                request.InvitacionInicial ? Permissions.Usuarios.ReenviarActivacion : Permissions.Usuarios.RecuperacionAdministrativa);
                         }
 
                         var securityStamp =
@@ -306,8 +314,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                             context,
                             usuarioId,
                             actorAuditoriaId,
-                            AuditActions
-                                .SolicitarRecuperacionPassword,
+                            request.InvitacionInicial ? AuditActions.SolicitarActivacion :
+                                AuditActions.SolicitarRecuperacionPassword,
                             (esAdministrativa
                                 ? (request.InvitacionInicial ? "Activación inicial administrativa. " : "Recuperación administrativa. ")
                                 : string.Empty) +
@@ -381,8 +389,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                             usuarioId,
                             actorAuditoriaId,
                             AuditActions.OtpCorreoEnviado,
-                            "Envío de correo OTP aceptado " +
-                            "por el servicio de correo.");
+                            (request.InvitacionInicial ? "Activación inicial. " : "Recuperación. ") +
+                            "Envío de correo OTP aceptado por el servicio de correo.");
 
                         return true;
                     }
@@ -500,7 +508,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         private void RegistrarAuditoria(
             IApplicationDbContext context,
             Guid usuarioId,
-            Guid actorAuditoriaId,
+            Guid? actorAuditoriaId,
             string accion,
             string detalle)
         {
@@ -514,7 +522,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                 EntidadId = usuarioId.ToString(),
 
-                DatosAdicionales = detalle,
+                DatosAdicionales = AuditDetail.Verificado(detalle),
 
                 DireccionIp =
                     _currentUserService.IpAddress,

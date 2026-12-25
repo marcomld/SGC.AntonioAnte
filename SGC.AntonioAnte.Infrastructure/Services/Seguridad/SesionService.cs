@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
@@ -152,7 +152,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                                 sesionAnterior,
                                 MotivosRevocacionSesion
                                     .SesionReemplazada,
-                                ahora);
+                                ahora, usuarioId);
 
                             sesionesActivas.Remove(
                                 sesionAnterior);
@@ -181,7 +181,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                                 db,
                                 sesionAnterior,
                                 MotivosRevocacionSesion.LimiteSesiones,
-                                ahora);
+                                ahora, usuarioId);
 
                             revocacionPorLimite = true;
                         }
@@ -223,7 +223,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         AuditActions.SesionCreada,
                         nuevaSesion.Id,
                         "Nueva sesión de autenticación creada.",
-                        ahora);
+                        ahora, usuarioId);
 
                     RegistrarAuditoria(
                         db,
@@ -231,7 +231,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         AuditActions.LoginExitoso,
                         nuevaSesion.Id,
                         "Inicio de sesión autorizado.",
-                        ahora);
+                        ahora, usuarioId);
 
                     return await ConstruirResultadoAsync(
                         db,
@@ -303,6 +303,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                     }
                     catch (AuthException ex)
                     {
+                        RegistrarAuditoria(db, sesion.UsuarioId, AuditActions.RefreshRechazado,
+                            sesion.Id, "Renovación rechazada: sesión sin vigencia o autorización.", ahora, null);
                         return (null, ex);
                     }
 
@@ -374,7 +376,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             sesion,
                             MotivosRevocacionSesion
                                 .ReutilizacionRefreshToken,
-                            ahora);
+                            ahora, null);
 
                         RegistrarAuditoria(
                             db,
@@ -383,7 +385,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             sesion.Id,
                             "Reutilización detectada de una " +
                             "credencial de renovación consumida.",
-                            ahora);
+                            ahora, null);
 
                         return (
                             null,
@@ -488,7 +490,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     var ahora = DateTime.UtcNow;
 
-                    Revocar(db, sesion, motivo, ahora);
+                    Revocar(db, sesion, motivo, ahora, _currentUserService.UsuarioIdGuid);
 
                     if (motivo == MotivosRevocacionSesion.Logout)
                     {
@@ -498,7 +500,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             AuditActions.Logout,
                             sesion.Id,
                             "Cierre de sesión manual.",
-                            ahora);
+                            ahora, _currentUserService.UsuarioIdGuid);
                     }
 
                     return true;
@@ -559,7 +561,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     var ahora = DateTime.UtcNow;
 
-                    Revocar(db, sesion, motivo, ahora);
+                    Revocar(db, sesion, motivo, ahora, sesion.UsuarioId);
 
                     if (motivo == MotivosRevocacionSesion.Logout)
                     {
@@ -570,7 +572,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                             sesion.Id,
                             "Cierre de sesión mediante " +
                             "credencial de renovación.",
-                            ahora);
+                            ahora, sesion.UsuarioId);
                     }
 
                     return true;
@@ -724,7 +726,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             ApplicationDbContext db,
             SesionUsuario sesion,
             string motivo,
-            DateTime ahora)
+            DateTime ahora,
+            Guid? actorId)
         {
             if (sesion.FechaRevocacion.HasValue)
                 return;
@@ -741,8 +744,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                 sesion.UsuarioId,
                 accion,
                 sesion.Id,
-                $"Motivo de revocación: {motivo}.",
-                ahora);
+                $"Motivo de revocación: {MotivosRevocacionSesion.ParaAuditoria(motivo)}.",
+                ahora, actorId);
         }
 
         private void RegistrarAuditoria(
@@ -751,11 +754,12 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             string accion,
             Guid sesionId,
             string detalle,
-            DateTime ahora)
+            DateTime ahora,
+            Guid? actorId)
         {
             db.Auditorias.Add(new Auditoria
             {
-                UsuarioId = usuarioId,
+                UsuarioId = actorId,
 
                 Accion = accion,
 
@@ -763,7 +767,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                 EntidadId = sesionId.ToString(),
 
-                DatosAdicionales = detalle,
+                DatosAdicionales = AuditDetail.Verificado($"Funcionario afectado: {usuarioId:D}. {detalle}"),
 
                 DireccionIp =
                     _currentUserService.IpAddress,

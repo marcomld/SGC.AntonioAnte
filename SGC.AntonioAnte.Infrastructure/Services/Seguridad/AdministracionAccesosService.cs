@@ -176,6 +176,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             ActualizarPermisosUsuarioAsync(
                 Guid usuarioId,
                 List<PermissionDto> permisos,
+                string versionMatriz,
                 CancellationToken cancellationToken)
         {
             var solicitados = ValidarPermisos(permisos);
@@ -199,7 +200,8 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         await userManager.GetClaimsAsync(usuario);
 
                     var claimsPermisos = claimsActuales
-                        .Where(x => Permissions.EsValido(x.Type, x.Value))
+                        .Where(x => Permissions.EsValido(x.Type, x.Value) &&
+                            PermisosDelegables.EsDelegable(x.Value))
                         .ToList();
 
                     var actuales = claimsPermisos
@@ -207,6 +209,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         .ToHashSet(StringComparer.Ordinal);
 
                     var heredados = await ObtenerHeredadosAsync(userManager, roleManager, usuario, ct);
+
+                    VersionMatriz.Exigir(versionMatriz,
+                        VersionMatriz.Calcular(usuario.Id, usuario.ConcurrencyStamp, actuales, heredados));
 
                     // No convertir automáticamente los permisos
                     // heredados en nuevas concesiones directas.
@@ -396,6 +401,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
             ActualizarPermisosRolAsync(
                 Guid rolId,
                 List<PermissionDto> permisos,
+                string versionMatriz,
                 CancellationToken cancellationToken)
         {
             var nuevos = ValidarPermisos(permisos);
@@ -417,19 +423,23 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     ProtegerRol(roleManager, rol);
 
-                    if (PerfilInicial.EsBase(rol.Name) && nuevos.Count > 0)
-                        throw AccesoDenegado("FuncionarioBase debe permanecer sin permisos.");
+                    if (PerfilInicial.EsBase(rol.Name) || PerfilInicial.EsBase(rol.NormalizedName))
+                        throw AccesoDenegado("La matriz de FuncionarioBase es fija.");
 
                     var claimsActuales =
                         await roleManager.GetClaimsAsync(rol);
 
                     var claimsPermisos = claimsActuales
-                        .Where(x => Permissions.EsValido(x.Type, x.Value))
+                        .Where(x => Permissions.EsValido(x.Type, x.Value) &&
+                            PermisosDelegables.EsDelegable(x.Value))
                         .ToList();
 
                     var actuales = claimsPermisos
                         .Select(x => x.Value)
                         .ToHashSet(StringComparer.Ordinal);
+
+                    VersionMatriz.Exigir(versionMatriz,
+                        VersionMatriz.Calcular(rol.Id, rol.ConcurrencyStamp, actuales));
 
                     var agregados = nuevos
                         .Except(actuales)
@@ -680,6 +690,9 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                     ProtegerRol(roleManager, rol);
 
+                    if (PerfilInicial.EsBase(rol.Name) || PerfilInicial.EsBase(rol.NormalizedName))
+                        throw AccesoDenegado("No se puede eliminar el perfil inicial del sistema.");
+
                     var usuarios =
                         await userManager.GetUsersInRoleAsync(
                             rol.Name!);
@@ -825,8 +838,11 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                 if (rol == null)
                     throw new AuthException(AuthErrorCodes.ConflictoConcurrencia,
                         "Los roles cambiaron. Actualice la matriz.", 409);
+                if (PermisosDelegables.EsRolFijo(rol.Name) || PermisosDelegables.EsRolFijo(rol.NormalizedName))
+                    continue;
                 foreach (var c in await roles.GetClaimsAsync(rol))
-                    if (Permissions.EsValido(c.Type, c.Value)) valores.Add(c.Value);
+                    if (Permissions.EsValido(c.Type, c.Value) && PermisosDelegables.EsDelegable(c.Value))
+                        valores.Add(c.Value);
             }
             return valores;
         }
@@ -855,6 +871,12 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                         "La solicitud contiene permisos no válidos.",
                         400);
                 }
+
+                if (!PermisosDelegables.EsDelegable(permiso.ValorClaim))
+                    throw new AuthException(
+                        AuthErrorCodes.ValidacionFallida,
+                        "La solicitud contiene permisos reservados o no delegables.",
+                        400);
 
                 resultado.Add(permiso.ValorClaim);
             }
@@ -917,7 +939,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
 
                 EntidadId = entidadId.ToString(),
 
-                DatosAdicionales = detalle,
+                DatosAdicionales = AuditDetail.Verificado(detalle),
 
                 DireccionIp =
                     _currentUserService.IpAddress,

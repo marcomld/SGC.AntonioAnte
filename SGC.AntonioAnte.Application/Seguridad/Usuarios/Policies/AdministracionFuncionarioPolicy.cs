@@ -31,5 +31,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies
                 throw new AuthException(AuthErrorCodes.AccesoDenegado, "No posee autorización para administrar funcionarios.", 403);
             return actor;
         }
+        // Evalúa los permisos administrativos con la membresía actual en Identity.
+        public static async Task ExigirPermisosAsync(UserManager<Usuario> manager, Usuario actor,
+            params string[] permisos)
+        {
+            var principal = await manager.IsInRoleAsync(actor, "SuperAdmin");
+            var operativo = await manager.IsInRoleAsync(actor, "AdminSistemas");
+
+            foreach (var permiso in permisos)
+            {
+                if (!PermisosAdministrativos.Concede(principal, operativo, permiso))
+                    throw new AuthException(AuthErrorCodes.AccesoDenegado,
+                        "No posee autorización para realizar esta operación administrativa.", 403);
+            }
+        }
     }
 }

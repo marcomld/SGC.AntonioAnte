@@ -15,6 +15,7 @@ using SGC.AntonioAnte.Client.Services.Catastro.Implementation;
 using SGC.AntonioAnte.Client.Services.Contracts;
 using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
 using SGC.AntonioAnte.Client.Services.Seguridad.Implementation;
+using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization;
 
 var builder =
     WebAssemblyHostBuilder.CreateDefault(args);
@@ -58,7 +59,7 @@ builder.Services.AddSingleton(apiSettings);
 // 2. INFRAESTRUCTURA DE SEGURIDAD
 // =====================================================
 
-builder.Services.AddAuthorizationCore();
+builder.Services.AddSgcClientAuthorization();
 
 builder.Services.AddSingleton<AuthSessionState>();
 
@@ -108,6 +109,13 @@ builder.Services.AddHttpClient(
                 apiSettings.AuthTimeoutSeconds);
     })
     .AddHttpMessageHandler<AuthCookieHandler>();
+
+builder.Services.AddHttpClient("ActivacionClient", client =>
+{
+    client.BaseAddress = apiSettings.BaseAddress;
+    client.Timeout = TimeSpan.FromSeconds(apiSettings.AuthTimeoutSeconds);
+    client.DefaultRequestHeaders.Add("X-SGC-Auth", "1");
+});
 
 // =====================================================
 // 5. CLIENTE HTTP PRINCIPAL

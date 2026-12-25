@@ -100,11 +100,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         Accion = AuditActions.CambioPasswordFallido,
                         Entidad = "Usuario",
                         EntidadId = usuario.Id.ToString(),
-                        DatosAdicionales = "Contraseña actual incorrecta.",
+                        DatosAdicionales = AuditDetail.Verificado("Contraseña actual incorrecta."),
                         DireccionIp = _current.IpAddress,
                         Navegador = _current.UserAgent,
                         FechaCreacion = ahora
                     });
+                    if (await manager.IsLockedOutAsync(usuario))
+                        context.Auditorias.Add(new Auditoria
+                        {
+                            UsuarioId = usuario.Id, Accion = AuditActions.CuentaBloqueada,
+                            Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
+                            DatosAdicionales = AuditDetail.Verificado("Límite de intentos durante el cambio de contraseña."),
+                            DireccionIp = _current.IpAddress, Navegador = _current.UserAgent, FechaCreacion = ahora
+                        });
                     // Retornar, no lanzar: deben confirmarse el intento y su auditoría.
                     return new OperacionResultadoDto { Exitoso = false, Mensaje = "La contraseña actual no es correcta." };
                 }
@@ -141,7 +149,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                         UsuarioId = usuario.Id,
                         Accion = AuditActions.InvalidarRecuperacionPassword,
                         Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
-                        DatosAdicionales = "Cambio autenticado de contraseña.",
+                        DatosAdicionales = AuditDetail.Verificado("Cambio autenticado de contraseña."),
                         DireccionIp = _current.IpAddress, Navegador = _current.UserAgent,
                         FechaCreacion = ahora
                     });
@@ -151,7 +159,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                     UsuarioId = usuario.Id,
                     Accion = AuditActions.CambiarPassword,
                     Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
-                    DatosAdicionales = $"Sesiones revocadas: {revocadas}. Recuperación invalidada: {invalidada}.",
+                    DatosAdicionales = AuditDetail.Verificado($"Sesiones revocadas: {revocadas}. Recuperación invalidada: {invalidada}."),
                     DireccionIp = _current.IpAddress, Navegador = _current.UserAgent,
                     FechaCreacion = ahora
                 });

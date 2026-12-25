@@ -1,0 +1,211 @@
+@page "/activar-cuenta"
+@layout AuthLayout
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@using System
+@using System.Linq
+@using System.Net.Http
+@using System.Net.Http.Json
+@using System.Threading
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@using SGC.AntonioAnte.Shared.DTOs.Common
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
+@inject NavigationManager Navigation
+@inject IHttpClientFactory HttpFactory
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>Activación de cuenta | SGC Antonio Ante</PageTitle>
+
+<div class="min-vh-100 d-flex align-items-center justify-content-center bg-light p-3">
+    <div class="card shadow-sm border-0 w-100" style="max-width:480px">
+        <div class="card-body p-4 p-md-5">
+            <div class="text-center mb-4">
+                <i class="bi bi-shield-check display-4 text-primary" aria-hidden="true"></i>
+                <h1 class="h3 mt-2">@(enlaceValido ? "Activa tu cuenta" : "Solicita un enlace de activación")</h1>
+                <p class="text-muted">SGC Antonio Ante</p>
+            </div>
+            @if (!string.IsNullOrEmpty(mensaje))
+            {
+                <div class="alert @(exito ? "alert-success" : "alert-warning")" role="status">@mensaje</div>
+            }
+            @if (completado)
+            {
+                <a class="btn btn-primary w-100" href="login">Ir al inicio de sesión</a>
+            }
+            else if (enlaceValido)
+            {
+                <p>Establece tu contraseña personal. El enlace se validará al confirmar.</p>
+                <p class="small text-muted">Mínimo 8 caracteres, con mayúscula, minúscula, número y carácter especial.</p>
+                <EditForm Model="datos" OnValidSubmit="CompletarAsync">
+                    <DataAnnotationsValidator />
+                    <ValidationSummary class="text-danger" />
+                    <div class="mb-3">
+                        <label for="nueva" class="form-label">Nueva contraseña</label>
+                        <InputText id="nueva" class="form-control" type="password" autocomplete="new-password"
+                                   @bind-Value="datos.NuevaPassword" disabled="@procesando" maxlength="256" />
+                    </div>
+                    <div class="mb-3">
+                        <label for="confirmar" class="form-label">Confirmar contraseña</label>
+                        <input id="confirmar" class="form-control" type="password" autocomplete="new-password"
+                               @bind="confirmacion" disabled="@procesando" maxlength="256" required />
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100" disabled="@procesando">
+                        @(procesando ? "Procesando..." : "Activar cuenta")
+                    </button>
+                </EditForm>
+                <button type="button" class="btn btn-link px-0 mt-2" @onclick="CambiarAReenvio" disabled="@procesando">
+                    Solicitar otro enlace
+                </button>
+            }
+            else
+            {
+                <p class="text-muted">Ingresa tu correo institucional para solicitar un enlace si tu cuenta aún está pendiente de activación.</p>
+                <EditForm Model="solicitud" OnValidSubmit="SolicitarAsync">
+                    <DataAnnotationsValidator />
+                    <ValidationSummary class="text-danger" />
+                    <div class="mb-3">
+                        <label for="correo" class="form-label">Correo institucional</label>
+                        <InputText id="correo" type="email" class="form-control" autocomplete="email"
+                                   @bind-Value="solicitud.Email" disabled="@procesando" maxlength="256" />
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100" disabled="@procesando">
+                        @(procesando ? "Procesando..." : "Solicitar enlace")
+                    </button>
+                </EditForm>
+            }
+            @if (!completado)
+            {
+                <div class="text-center mt-3"><a href="login">Volver al inicio de sesión</a></div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    private readonly CompletarActivacionDto datos = new();
+    private readonly SolicitarEnlaceActivacionDto solicitud = new();
+    private readonly CancellationTokenSource vida = new();
+    private string confirmacion = string.Empty;
+    private string? mensaje;
+    private bool enlaceValido, procesando, exito, completado, limpiar, disposed;
+
+    protected override void OnInitialized()
+    {
+        var fragmento = new Uri(Navigation.Uri).Fragment;
+        if (string.IsNullOrEmpty(fragmento)) return;
+        limpiar = true;
+        var partes = fragmento.TrimStart('#').Split('&');
+        if (partes.Length == 2 && partes[0].StartsWith("u=", StringComparison.Ordinal) &&
+            partes[1].StartsWith("t=", StringComparison.Ordinal) &&
+            Guid.TryParseExact(partes[0].Substring(2), "D", out var id) && id != Guid.Empty)
+        {
+            var token = partes[1].Substring(2);
+            if (token.Length == 64 && token.All(Uri.IsHexDigit))
+            {
+                datos.UsuarioId = id;
+                datos.Token = token;
+                enlaceValido = true;
+                return;
+            }
+        }
+        mensaje = "El formato del enlace no es válido. Solicite uno nuevo.";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !limpiar) return;
+        try
+        {
+            await using var modulo = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./js/activacionCuenta.js");
+            await modulo.InvokeVoidAsync("limpiarFragmento", new Uri(Navigation.Uri).AbsolutePath);
+        }
+        catch (JSException)
+        {
+            // Sin limpieza de la URL no continuar con una credencial expuesta en pantalla.
+            datos.Token = string.Empty;
+            enlaceValido = false;
+            mensaje = "No se pudo preparar el enlace de forma segura. Solicite otro enlace.";
+            if (!disposed) StateHasChanged();
+        }
+    }
+
+    private void CambiarAReenvio()
+    {
+        datos.Token = datos.NuevaPassword = confirmacion = string.Empty;
+        datos.UsuarioId = Guid.Empty;
+        enlaceValido = exito = false;
+        mensaje = null;
+    }
+
+    private async Task SolicitarAsync()
+    {
+        if (procesando || disposed) return;
+        procesando = true; exito = false; mensaje = null;
+        try
+        {
+            using var http = HttpFactory.CreateClient("ActivacionClient");
+            using var respuesta = await http.PostAsJsonAsync(
+                "api/v1/seguridad/auth/activacion/solicitar", solicitud, vida.Token);
+            exito = respuesta.IsSuccessStatusCode;
+            mensaje = exito
+                ? "Si el correo corresponde a una cuenta pendiente de activación, recibirá un enlace."
+                : respuesta.StatusCode == System.Net.HttpStatusCode.TooManyRequests
+                    ? "Demasiadas solicitudes. Espere antes de intentar nuevamente."
+                    : "No se pudo procesar la solicitud. Intente nuevamente.";
+        }
+        catch (OperationCanceledException) when (vida.IsCancellationRequested) { }
+        catch (Exception) { mensaje = "No se pudo conectar con el sistema."; }
+        finally { procesando = false; }
+    }
+
+    private async Task CompletarAsync()
+    {
+        if (procesando || disposed || !enlaceValido) return;
+        exito = false; mensaje = null;
+        if (!string.Equals(datos.NuevaPassword, confirmacion, StringComparison.Ordinal))
+        {
+            mensaje = "Las contraseñas no coinciden.";
+            return;
+        }
+        procesando = true;
+        try
+        {
+            using var http = HttpFactory.CreateClient("ActivacionClient");
+            using var respuesta = await http.PostAsJsonAsync(
+                "api/v1/seguridad/auth/activacion/completar", datos, vida.Token);
+            if (respuesta.IsSuccessStatusCode)
+            {
+                var resultado = await respuesta.Content.ReadFromJsonAsync<OperacionResultadoDto>(
+                    cancellationToken: vida.Token);
+                if (resultado?.Exitoso == true)
+                {
+                    exito = completado = true;
+                    datos.Token = string.Empty;
+                    mensaje = "Cuenta activada. Ingrese con su cédula y contraseña.";
+                    return;
+                }
+            }
+            // No imprimir respuestas técnicas ni valores enviados.
+            mensaje = respuesta.StatusCode == System.Net.HttpStatusCode.TooManyRequests
+                ? "Demasiados intentos. Espere antes de intentar nuevamente."
+                : "No se confirmó la activación. Revise la política de contraseña o solicite otro enlace si expiró.";
+        }
+        catch (OperationCanceledException) when (vida.IsCancellationRequested) { }
+        catch (Exception) { mensaje = "No se pudo confirmar la activación. Intente iniciar sesión antes de solicitar otro enlace."; }
+        finally
+        {
+            datos.NuevaPassword = confirmacion = string.Empty;
+            procesando = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true; vida.Cancel(); vida.Dispose();
+        datos.Token = datos.NuevaPassword = confirmacion = string.Empty;
+    }
+}

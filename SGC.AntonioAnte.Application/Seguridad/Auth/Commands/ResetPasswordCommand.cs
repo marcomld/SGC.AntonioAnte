@@ -23,7 +23,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         string Email,
         string Token,
         string NuevaPassword
-    ) : IRequest<bool>;
+    ) : IRequest<bool>
+    {
+        public override string ToString() => nameof(ResetPasswordCommand);
+    }
 
     // =====================================================
     // 2. VALIDATOR
@@ -103,7 +106,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 await _userManager.FindByEmailAsync(email);
 
             if (usuarioLocalizado == null ||
-                !usuarioLocalizado.EstadoActivo)
+                !usuarioLocalizado.EstadoActivo ||
+                !await _userManager.HasPasswordAsync(usuarioLocalizado))
             {
                 throw TokenInvalido();
             }
@@ -126,7 +130,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                     if (usuario == null ||
                         usuario.Id != usuarioId ||
-                        !usuario.EstadoActivo)
+                        !usuario.EstadoActivo ||
+                        !await userManager.HasPasswordAsync(usuario))
                     {
                         throw TokenInvalido();
                     }
@@ -271,8 +276,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                     context.Auditorias.Add(
                         new Auditoria
                         {
-                            UsuarioId =
-                                usuario.Id,
+                            UsuarioId = null, // Recuperación pública: el destino se indica en EntidadId.
 
                             Accion =
                                 AuditActions.RestablecerPassword,
@@ -283,10 +287,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                                 usuario.Id.ToString(),
 
                             DatosAdicionales =
-                                "Contraseña restablecida mediante " +
+                                AuditDetail.Verificado("Contraseña restablecida mediante " +
                                 "OTP validado y autorización temporal " +
                                 "de un solo uso. " +
-                                $"Sesiones revocadas: {sesionesRevocadas}.",
+                                $"Sesiones revocadas: {sesionesRevocadas}."),
 
                             DireccionIp =
                                 _currentUserService.IpAddress,
@@ -302,19 +306,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                     // 11. ESTABLECER O RESTABLECER CONTRASEÑA
                     // =====================================
 
-                    var primeraPassword = string.IsNullOrEmpty(usuario.PasswordHash);
+                    // La recuperación no puede establecer una primera contraseña.
                     var correoPendiente = !usuario.EmailConfirmed;
                     // La autorización OTP fue comprobada contra este usuario, correo y SecurityStamp.
                     // La confirmación se guarda únicamente si también se establece la contraseña.
                     usuario.EmailConfirmed = true;
-                    if (correoPendiente || primeraPassword)
+                    if (correoPendiente)
                     {
                         context.Auditorias.Add(new Auditoria
                         {
-                            UsuarioId = usuario.Id,
-                            Accion = primeraPassword ? "ACTIVAR_CREDENCIALES" : "VERIFICAR_CORREO",
+                            UsuarioId = null,
+                            Accion = AuditActions.VerificarCorreo,
                             Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
-                            DatosAdicionales = "Correo verificado mediante OTP y contraseña establecida correctamente.",
+                            DatosAdicionales = AuditDetail.Verificado("Correo verificado mediante OTP y contraseña establecida correctamente."),
                             DireccionIp = _currentUserService.IpAddress,
                             Navegador = _currentUserService.UserAgent, FechaCreacion = ahora
                         });
@@ -327,7 +331,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                     if (!resultado.Succeeded)
                     {
-                        ProcesarErrorIdentity(resultado);
+                        ProcesarErrorIdentity(resultado, userManager.Options.Password);
                     }
 
                     // No se confirma la transacción aquí.
@@ -351,7 +355,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
         }
 
         private static void ProcesarErrorIdentity(
-            IdentityResult resultado)
+            IdentityResult resultado, PasswordOptions opciones)
         {
             var error = resultado.Errors.FirstOrDefault();
 
@@ -370,7 +374,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                 case "PasswordTooShort":
                     throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
-                        "La contraseña debe tener al menos 8 caracteres.", 400);
+                        $"La contraseña debe tener al menos {opciones.RequiredLength} caracteres.", 400);
 
                 case "PasswordRequiresNonAlphanumeric":
                     throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
@@ -394,8 +398,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
 
                 case "PasswordRequiresUniqueChars":
                     throw new AuthException("PASSWORD_POLITICA_INVALIDA", 
-                        "La contraseña debe contener " +
-                        "más caracteres distintos.", 400);
+                        $"La contraseña debe contener al menos {opciones.RequiredUniqueChars} caracteres diferentes.", 400);
 
                 default:
                     throw new InvalidOperationException(

@@ -1,12 +1,18 @@
-﻿@page "/seguridad/auditoria"
-@attribute [Authorize(Roles = "AdminSistemas,SuperAdmin")]
+@page "/seguridad/auditoria"
+@attribute [Authorize(Policy = Permissions.Auditoria.Lectura)]
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using SGC.AntonioAnte.Shared.DTOs.Common
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auditorias
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
+@using SGC.AntonioAnte.Shared.Constants
+@using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization
+@using System.Threading
 @implements IDisposable
 
+@inject AuthenticationStateProvider AuthStateProvider
+@inject PermisosCliente ServicioPermisos
 @inject IAuditoriaService AuditoriaService
 @inject IUsuarioService UsuarioService
 
@@ -17,7 +23,7 @@
             <h1 class="h2 fw-bold text-dark mb-1">
                 <i class="bi bi-journal-text me-2 text-primary"></i>Bitácora de Auditoría y Eventos
             </h1>
-            <p class="text-muted small mb-0">Rastreo digital de todas las operaciones, deltas de datos y accesos del sistema municipal.</p>
+            <p class="text-muted small mb-0">Consulta de eventos registrados. Horario institucional: Ecuador continental (UTC−05:00).</p>
         </div>
         <button class="btn btn-outline-secondary d-flex align-items-center gap-2 px-3 py-2 fw-semibold shadow-sm" @onclick="RefrescarBitacora">
             <i class="bi bi-arrow-clockwise"></i> Refrescar
@@ -33,7 +39,7 @@
                     <div class="position-relative">
                         <input type="text"
                                class="form-control ps-5 py-2"
-                               placeholder="Buscar cédula, usuario, IP, acción..."
+                               placeholder="Buscar cédula, usuario, IP, acción..." maxlength="150"
                                value="@busquedaRapida"
                                @oninput="OnInputBusqueda" />
                         <i class="bi bi-search position-absolute start-0 top-50 translate-middle-y ms-3 text-muted"></i>
@@ -58,7 +64,7 @@
 
                 <div class="col-12 col-md-3">
                     <label class="form-label text-muted small fw-bold mb-1">Funcionario</label>
-                    <select class="form-select py-2" value="@filtroUsuarioIdStr" @onchange="OnCambiarFuncionario">
+                    <select class="form-select py-2" value="@filtroUsuarioIdStr" @onchange="OnCambiarFuncionario" disabled="@(!PuedeConsultarNomina || listaFuncionarios == null)">
                         <option value="">-- Todos los funcionarios --</option>
                         @if (listaFuncionarios != null)
                         {
@@ -68,6 +74,19 @@
                             }
                         }
                     </select>
+                    @if (!PuedeConsultarNomina)
+                    {
+                        <small class="text-muted">La consulta de nómina requiere permisos adicionales.</small>
+                    }
+                </div>
+
+                <div class="col-6 col-md-3">
+                    <label class="form-label text-muted small fw-bold mb-1">Acción</label>
+                    <input type="text" class="form-control" maxlength="100" value="@filtroAccion" @onchange="OnCambiarAccion" />
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label text-muted small fw-bold mb-1">Entidad</label>
+                    <input type="text" class="form-control" maxlength="100" value="@filtroEntidad" @onchange="OnCambiarEntidad" />
                 </div>
 
                 <div class="col-12 col-md-1 d-flex align-items-end mt-auto pt-2 pt-md-0">
@@ -102,7 +121,14 @@
                             </td>
                         </tr>
                     }
-                    else if (resultadoPaginado == null || !resultadoPaginado.Items.Any())
+                    else if (resultadoPaginado == null)
+                    {
+                        <tr><td colspan="5" class="text-center py-5 text-muted">
+                            <p>@(errorConsulta ?? "No se pudo consultar la bitácora.")</p>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="RefrescarBitacora">Reintentar</button>
+                        </td></tr>
+                    }
+                    else if (!resultadoPaginado.Items.Any())
                     {
                         <tr>
                             <td colspan="5" class="text-center py-5 text-muted">
@@ -118,7 +144,7 @@
                             <tr>
                                 <td class="ps-4 py-3">
                                     <div class="font-monospace fw-bold text-dark lh-1 mb-1">
-                                        @log.FechaCreacion.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                                        @AuditCalendar.HoraMunicipal(log.FechaCreacion).ToString("yyyy-MM-dd HH:mm:ss")
                                     </div>
                                     <div class="text-muted font-monospace small" style="font-size: 0.75rem;">
                                         <i class="bi bi-laptop me-1"></i>@log.DireccionIp
@@ -143,7 +169,7 @@
                                                 }
                                                 @if (string.IsNullOrEmpty(log.IdentificacionUsuario) && string.IsNullOrEmpty(log.EmailUsuario))
                                                 {
-                                                    <span class="fst-italic text-secondary">Proceso Interno</span>
+                                                    <span class="fst-italic text-secondary">Sin identificación disponible</span>
                                                 }
                                             </div>
                                         </div>
@@ -174,7 +200,7 @@
             </table>
         </div>
 
-        @if (resultadoPaginado != null && resultadoPaginado.TotalRegistros > 0)
+        @if (!cargando && resultadoPaginado != null && resultadoPaginado.TotalRegistros > 0)
         {
             <div class="card-footer bg-white border-top py-3 px-4 d-flex flex-column flex-md-row justify-content-between align-items-center gap-3">
                 <div class="small text-muted">
@@ -245,7 +271,7 @@
                                 </h6>
                                 <div class="d-flex justify-content-between mb-2">
                                     <span class="text-muted small">Fecha y Hora:</span>
-                                    <span class="fw-bold text-dark small font-monospace">@logSeleccionado.FechaCreacion.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss")</span>
+                                    <span class="fw-bold text-dark small font-monospace">@AuditCalendar.HoraMunicipal(logSeleccionado.FechaCreacion).ToString("dd/MM/yyyy HH:mm:ss")</span>
                                 </div>
                                 <div class="d-flex justify-content-between mb-2">
                                     <span class="text-muted small">Dirección IP:</span>
@@ -268,6 +294,7 @@
                                 <div class="mb-2">
                                     <span class="text-muted small d-block">Funcionario Ejecutor:</span>
                                     <span class="fw-bold text-dark small">@logSeleccionado.NombreUsuario</span>
+                                    <small class="d-block text-muted">Identidad consultada actualmente</small>
                                     @if (!string.IsNullOrEmpty(logSeleccionado.IdentificacionUsuario))
                                     {
                                         <span class="text-muted small d-block font-monospace">Cédula: @logSeleccionado.IdentificacionUsuario</span>
@@ -296,7 +323,7 @@
                         </div>
                     </div>
 
-                    <label class="form-label fw-bold text-dark mb-1">Datos Adicionales (Payload / Delta Registrado)</label>
+                    <label class="form-label fw-bold text-dark mb-1">Detalle de auditoría disponible</label>
                     <div class="p-3 bg-dark text-light rounded-3 font-monospace small overflow-auto custom-scroll" style="max-height: 200px;">
                         <pre class="m-0 text-light" style="white-space: pre-wrap; word-break: break-all; font-size: 0.8rem;">@(string.IsNullOrWhiteSpace(logSeleccionado.DatosAdicionales) ? "Sin datos adicionales registrados." : logSeleccionado.DatosAdicionales)</pre>
                     </div>
@@ -451,148 +478,143 @@
 </style>
 
 @code {
+    private AccesosPagina accesos = AccesosPagina.Vacio;
     private ResultadoPaginadoDto<AuditLogResponseDto>? resultadoPaginado;
     private List<UsuarioResponseDto>? listaFuncionarios;
     private bool cargando = true;
-
-    // Filtros
-    private string busquedaRapida = string.Empty;
-    private DateTime? filtroDesde = null;
-    private DateTime? filtroHasta = null;
-    private string filtroUsuarioIdStr = string.Empty;
-
-    // Timer Debounce
-    private System.Timers.Timer? debounceTimer;
-
-    // Paginación
-    private int paginaActual = 1;
-    private int registrosPorPagina = 15;
-
-    // Modal
+    private bool disposed;
+    private long secuencia;
+    private CancellationTokenSource? consulta;
+    private string? errorConsulta;
+    private string busquedaRapida = "", filtroUsuarioIdStr = "", filtroAccion = "", filtroEntidad = "";
+    private DateTime? filtroDesde, filtroHasta;
+    private int paginaActual = 1, registrosPorPagina = 15;
     private AuditLogResponseDto? logSeleccionado;
+    private bool PuedeConsultarNomina => accesos.Administrar(Permissions.Usuarios.Lectura);
 
     protected override async Task OnInitializedAsync()
     {
-        listaFuncionarios = await UsuarioService.ObtenerTodosLosUsuariosAsync();
-        await CargarBitacora();
+        accesos = await AccesosPagina.ConsultarAsync(AuthStateProvider, ServicioPermisos);
+        if (disposed) return;
+        if (PuedeConsultarNomina) listaFuncionarios = await UsuarioService.ObtenerTodosLosUsuariosAsync();
+        if (!disposed) await CargarBitacora();
     }
 
-    private async Task CargarBitacora()
+    private async Task CargarBitacora(bool debounce = false)
     {
+        if (disposed) return;
+        consulta?.Cancel();
+        consulta?.Dispose();
+        consulta = new CancellationTokenSource();
+        var token = consulta.Token;
+        var intento = ++secuencia;
         cargando = true;
-
-        Guid? usuarioGuid = string.IsNullOrWhiteSpace(filtroUsuarioIdStr) ? null : Guid.Parse(filtroUsuarioIdStr);
-
-        resultadoPaginado = await AuditoriaService.ConsultarBitacoraAsync(
-            filtroDesde,
-            filtroHasta,
-            usuarioGuid,
-            null,
-            null,
-            busquedaRapida,
-            paginaActual,
-            registrosPorPagina
-        );
-
-        cargando = false;
-    }
-
-    private void OnInputBusqueda(ChangeEventArgs e)
-    {
-        busquedaRapida = e.Value?.ToString() ?? string.Empty;
-
-        debounceTimer?.Stop();
-        debounceTimer?.Dispose();
-
-        debounceTimer = new System.Timers.Timer(350);
-        debounceTimer.Elapsed += async (s, ev) =>
+        errorConsulta = null;
+        logSeleccionado = null;
+        try
         {
-            debounceTimer?.Stop();
-            await InvokeAsync(async () =>
+            if (debounce) await Task.Delay(350, token);
+            if (disposed || intento != secuencia || token.IsCancellationRequested) return;
+            if (filtroDesde.HasValue && filtroHasta.HasValue && filtroDesde.Value.Date > filtroHasta.Value.Date)
             {
-                paginaActual = 1;
-                await CargarBitacora();
-                StateHasChanged();
-            });
-        };
-        debounceTimer.Start();
-    }
-
-    private async Task OnCambiarFechaDesde(ChangeEventArgs e)
-    {
-        if (DateTime.TryParse(e.Value?.ToString(), out DateTime fecha))
-            filtroDesde = fecha;
-        else
-            filtroDesde = null;
-
-        paginaActual = 1;
-        await CargarBitacora();
-    }
-
-    private async Task OnCambiarFechaHasta(ChangeEventArgs e)
-    {
-        if (DateTime.TryParse(e.Value?.ToString(), out DateTime fecha))
-            filtroHasta = fecha;
-        else
-            filtroHasta = null;
-
-        paginaActual = 1;
-        await CargarBitacora();
-    }
-
-    private async Task OnCambiarFuncionario(ChangeEventArgs e)
-    {
-        filtroUsuarioIdStr = e.Value?.ToString() ?? string.Empty;
-        paginaActual = 1;
-        await CargarBitacora();
-    }
-
-    private async Task LimpiarFiltros()
-    {
-        busquedaRapida = string.Empty;
-        filtroDesde = null;
-        filtroHasta = null;
-        filtroUsuarioIdStr = string.Empty;
-        paginaActual = 1;
-        await CargarBitacora();
-    }
-
-    private async Task RefrescarBitacora() => await CargarBitacora();
-
-    private async Task IrAPagina(int nuevaPagina)
-    {
-        if (nuevaPagina < 1 || (resultadoPaginado != null && nuevaPagina > resultadoPaginado.TotalPaginas)) return;
-        paginaActual = nuevaPagina;
-        await CargarBitacora();
-    }
-
-    private async Task OnCambiarRegistrosPorPagina(ChangeEventArgs e)
-    {
-        if (int.TryParse(e.Value?.ToString(), out int nuevoTam))
-        {
-            registrosPorPagina = nuevoTam;
-            paginaActual = 1;
-            await CargarBitacora();
+                resultadoPaginado = null;
+                errorConsulta = "La fecha inicial no puede ser posterior a la fecha final.";
+                return;
+            }
+            Guid? usuario = Guid.TryParse(filtroUsuarioIdStr, out var id) ? id : null;
+            var resultado = await AuditoriaService.ConsultarBitacoraAsync(filtroDesde, filtroHasta,
+                usuario, filtroAccion, filtroEntidad, busquedaRapida, paginaActual, registrosPorPagina, token);
+            if (disposed || intento != secuencia || token.IsCancellationRequested) return;
+            if (resultado != null && paginaActual > Math.Max(1, resultado.TotalPaginas))
+            {
+                paginaActual = Math.Max(1, resultado.TotalPaginas);
+                resultado = await AuditoriaService.ConsultarBitacoraAsync(filtroDesde, filtroHasta,
+                    usuario, filtroAccion, filtroEntidad, busquedaRapida, paginaActual, registrosPorPagina, token);
+                if (disposed || intento != secuencia || token.IsCancellationRequested) return;
+            }
+            resultadoPaginado = resultado;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally { if (!disposed && intento == secuencia) cargando = false; }
     }
 
+    private Task OnInputBusqueda(ChangeEventArgs e)
+    {
+        busquedaRapida = e.Value?.ToString() ?? "";
+        paginaActual = 1;
+        return CargarBitacora(true);
+    }
+    private Task OnCambiarFechaDesde(ChangeEventArgs e)
+    {
+        filtroDesde = DateTime.TryParse(e.Value?.ToString(), out var fecha) ? fecha : null;
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task OnCambiarFechaHasta(ChangeEventArgs e)
+    {
+        filtroHasta = DateTime.TryParse(e.Value?.ToString(), out var fecha) ? fecha : null;
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task OnCambiarFuncionario(ChangeEventArgs e)
+    {
+        if (!PuedeConsultarNomina) return Task.CompletedTask;
+        filtroUsuarioIdStr = e.Value?.ToString() ?? "";
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task OnCambiarAccion(ChangeEventArgs e)
+    {
+        filtroAccion = e.Value?.ToString() ?? "";
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task OnCambiarEntidad(ChangeEventArgs e)
+    {
+        filtroEntidad = e.Value?.ToString() ?? "";
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task LimpiarFiltros()
+    {
+        busquedaRapida = filtroUsuarioIdStr = filtroAccion = filtroEntidad = "";
+        filtroDesde = filtroHasta = null;
+        paginaActual = 1;
+        return CargarBitacora();
+    }
+    private Task RefrescarBitacora() => CargarBitacora();
+    private Task IrAPagina(int nuevaPagina)
+    {
+        if (cargando || resultadoPaginado == null || nuevaPagina < 1 ||
+            nuevaPagina > resultadoPaginado.TotalPaginas || nuevaPagina == paginaActual) return Task.CompletedTask;
+        paginaActual = nuevaPagina;
+        return CargarBitacora();
+    }
+    private Task OnCambiarRegistrosPorPagina(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var n) || n is not (10 or 15 or 25 or 50)) return Task.CompletedTask;
+        registrosPorPagina = n;
+        paginaActual = 1;
+        return CargarBitacora();
+    }
     private void AbrirModalDetalle(AuditLogResponseDto log) => logSeleccionado = log;
     private void CerrarModalDetalle() => logSeleccionado = null;
-
-    private string GetBadgeAccion(string accion) => accion.ToUpper() switch
+    private string GetBadgeAccion(string accion) => accion.ToUpperInvariant() switch
     {
         string a when a.StartsWith("CREAR") || a.StartsWith("REGISTRAR") => "badge-audit badge-crear",
         string a when a.StartsWith("ACTUALIZAR") || a.StartsWith("EDITAR") => "badge-audit badge-actualizar",
         string a when a.StartsWith("ACTIVAR") => "badge-audit badge-activar",
         string a when a.StartsWith("ELIMINAR") || a.StartsWith("DESACTIVAR") || a.StartsWith("DESASIGNAR") => "badge-audit badge-eliminar",
         string a when a.StartsWith("ASIGNAR") || a.Contains("PERMISO") || a.Contains("CLAIM") => "badge-audit badge-asignar",
-        string a when a.Contains("LOGIN") || a.Contains("LOGOUT") || a.Contains("PASSWORD") || a.Contains("TOKEN") => "badge-audit badge-login",
+        string a when a.Contains("LOGIN") || a.Contains("LOGOUT") || a.Contains("PASSWORD") ||
+            a.Contains("TOKEN") || a.Contains("SESION") || a.Contains("OTP") => "badge-audit badge-login",
         _ => "badge-audit badge-otros"
     };
-
     public void Dispose()
     {
-        debounceTimer?.Stop();
-        debounceTimer?.Dispose();
+        disposed = true;
+        ++secuencia;
+        consulta?.Cancel();
+        consulta?.Dispose();
     }
 }

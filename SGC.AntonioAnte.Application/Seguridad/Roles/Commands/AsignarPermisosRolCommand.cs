@@ -1,70 +1,33 @@
-﻿using FluentValidation;
-using MediatR;
-using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
-using SGC.AntonioAnte.Shared.DTOs.Common;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles;
 using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using FluentValidation;
+using MediatR;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
+using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles;
 
-namespace SGC.AntonioAnte.Application.Seguridad.Roles.Commands
+namespace SGC.AntonioAnte.Application.Seguridad.Roles.Commands;
+
+public record AsignarPermisosRolCommand(Guid RolId, List<PermissionDto> Permisos, string VersionMatriz)
+    : IRequest<OperacionResultadoDto>;
+
+public sealed class AsignarPermisosRolCommandValidator : AbstractValidator<AsignarPermisosRolCommand>
 {
-    // =====================================================
-    // 1. COMMAND
-    // =====================================================
-
-    public record AsignarPermisosRolCommand(
-        Guid RolId,
-        List<PermissionDto> Permisos
-    ) : IRequest<OperacionResultadoDto>;
-
-    // =====================================================
-    // 2. VALIDATOR
-    // =====================================================
-
-    public class AsignarPermisosRolCommandValidator
-        : AbstractValidator<AsignarPermisosRolCommand>
+    public AsignarPermisosRolCommandValidator()
     {
-        public AsignarPermisosRolCommandValidator()
-        {
-            RuleFor(v => v.RolId)
-                .NotEmpty()
-                .WithMessage(
-                    "El identificador del rol es obligatorio.");
-
-            RuleFor(v => v.Permisos)
-                .NotNull()
-                .WithMessage(
-                    "La lista de permisos no puede ser nula.");
-        }
+        RuleFor(x => x.RolId).NotEmpty().WithMessage("El identificador es obligatorio.");
+        RuleFor(x => x.Permisos).NotNull().WithMessage("Debe enviar la lista de permisos.");
+        RuleFor(x => x.VersionMatriz).NotEmpty().Length(64).WithMessage("Vuelva a abrir la matriz.");
     }
+}
 
-    // =====================================================
-    // 3. HANDLER
-    // =====================================================
+public sealed class AsignarPermisosRolCommandHandler : IRequestHandler<AsignarPermisosRolCommand, OperacionResultadoDto>
+{
+    private readonly IAdministracionAccesosService _servicio;
+    public AsignarPermisosRolCommandHandler(IAdministracionAccesosService servicio) => _servicio = servicio;
 
-    public class AsignarPermisosRolCommandHandler
-        : IRequestHandler<
-            AsignarPermisosRolCommand,
-            OperacionResultadoDto>
-    {
-        private readonly IAdministracionAccesosService _accesos;
-
-        public AsignarPermisosRolCommandHandler(
-            IAdministracionAccesosService accesos)
-        {
-            _accesos = accesos;
-        }
-
-        public Task<OperacionResultadoDto> Handle(
-            AsignarPermisosRolCommand request,
-            CancellationToken cancellationToken)
-        {
-            return _accesos.ActualizarPermisosRolAsync(
-                request.RolId,
-                request.Permisos,
-                cancellationToken);
-        }
-    }
+    public Task<OperacionResultadoDto> Handle(AsignarPermisosRolCommand request, CancellationToken ct)
+        => _servicio.ActualizarPermisosRolAsync(request.RolId, request.Permisos, request.VersionMatriz, ct);
 }

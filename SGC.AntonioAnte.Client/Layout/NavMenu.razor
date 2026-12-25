@@ -1,4 +1,13 @@
-﻿@using Microsoft.AspNetCore.Components.Authorization
+@using System
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Routing
+@using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization
+@using SGC.AntonioAnte.Shared.Constants
+@inject PermisosCliente PermisosService
+@inject NavigationManager Navigation
+@implements IDisposable
 
 <div class="top-row ps-3 navbar navbar-dark">
     <div class="container-fluid">
@@ -6,7 +15,7 @@
             <i class="bi bi-map-fill text-primary"></i>
             <span class="fw-bold tracking-tight">SGC Antonio Ante</span>
         </a>
-        <button title="Navigation menu" class="navbar-toggler" @onclick="ToggleNavMenu">
+        <button title="Menú de navegación" class="navbar-toggler" @onclick="ToggleNavMenu">
             <span class="navbar-toggler-icon"></span>
         </button>
     </div>
@@ -23,7 +32,7 @@
 
         <AuthorizeView>
             <Authorized>
-                <!-- MÓDULO CATASTRAL -->
+                @* Los módulos de negocio conservan su acceso actual hasta su revisión de API y páginas. *@
                 <div class="nav-item-header px-3 mt-4 mb-2 text-uppercase text-muted fw-bold" style="font-size: 0.70rem; letter-spacing: 0.5px;">
                     Módulo Catastral
                 </div>
@@ -43,7 +52,6 @@
                     </NavLink>
                 </div>
 
-                <!-- MÓDULO AVALÚOS -->
                 <div class="nav-item-header px-3 mt-4 mb-2 text-uppercase text-muted fw-bold" style="font-size: 0.70rem; letter-spacing: 0.5px;">
                     Módulo Avalúos
                 </div>
@@ -55,38 +63,118 @@
             </Authorized>
         </AuthorizeView>
 
-        <AuthorizeView Roles="AdminSistemas,SuperAdmin">
-            <!-- ADMINISTRACIÓN Y SEGURIDAD -->
+        @if (PuedeVerUsuarios || PuedeVerRoles || PuedeVerDepartamentos || PuedeVerAuditoria)
+        {
             <div class="nav-item-header px-3 mt-4 mb-2 text-uppercase text-muted fw-bold" style="font-size: 0.70rem; letter-spacing: 0.5px;">
                 Seguridad y Sistema
             </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link rounded-3" href="seguridad/usuarios">
-                    <i class="bi bi-person-badge me-2"></i> Usuarios del GAD
-                </NavLink>
-            </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link rounded-3" href="seguridad/roles">
-                    <i class="bi bi-shield-lock me-2"></i> Roles y Permisos
-                </NavLink>
-            </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link rounded-3" href="seguridad/departamentos" Match="NavLinkMatch.Prefix">
-                    <i class="bi bi-building-fill me-2"></i> Departamentos
-                </NavLink>
-            </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link rounded-3" href="seguridad/auditoria">
-                    <i class="bi bi-journal-code me-2"></i> Auditoría
-                </NavLink>
-            </div>
-        </AuthorizeView>
 
+            @if (PuedeVerUsuarios)
+            {
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link rounded-3" href="seguridad/usuarios">
+                        <i class="bi bi-person-badge me-2"></i> Usuarios del GAD
+                    </NavLink>
+                </div>
+            }
+
+            @if (PuedeVerRoles)
+            {
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link rounded-3" href="seguridad/roles">
+                        <i class="bi bi-shield-lock me-2"></i> Roles y Permisos
+                    </NavLink>
+                </div>
+            }
+
+            @if (PuedeVerDepartamentos)
+            {
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link rounded-3" href="seguridad/departamentos" Match="NavLinkMatch.Prefix">
+                        <i class="bi bi-building-fill me-2"></i> Departamentos
+                    </NavLink>
+                </div>
+            }
+
+            @if (PuedeVerAuditoria)
+            {
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link rounded-3" href="seguridad/auditoria">
+                        <i class="bi bi-journal-code me-2"></i> Auditoría
+                    </NavLink>
+                </div>
+            }
+        }
     </nav>
 </div>
 
 @code {
+    [CascadingParameter]
+    private Task<AuthenticationState>? EstadoAutenticacion { get; set; }
+
     private bool collapseNavMenu = true;
     private string? NavMenuCssClass => collapseNavMenu ? "collapse" : null;
     private void ToggleNavMenu() => collapseNavMenu = !collapseNavMenu;
+
+    private bool PuedeVerUsuarios;
+    private bool PuedeVerRoles;
+    private bool PuedeVerDepartamentos;
+    private bool PuedeVerAuditoria;
+
+    private long revision;
+    private bool disposed;
+
+    protected override void OnInitialized()
+    {
+        Navigation.LocationChanged += AlCambiarRuta;
+    }
+
+    protected override Task OnParametersSetAsync() => ActualizarAccesosAsync();
+
+    private async Task ActualizarAccesosAsync()
+    {
+        if (disposed) return;
+        var actual = ++revision;
+
+        // No conservar opciones de una identidad anterior mientras se consulta.
+        PuedeVerUsuarios = PuedeVerRoles = PuedeVerDepartamentos = PuedeVerAuditoria = false;
+
+        var estado = EstadoAutenticacion;
+        if (estado == null) return;
+
+        var usuario = (await estado).User;
+        if (disposed || actual != revision || usuario.Identity?.IsAuthenticated != true)
+            return;
+
+        var permisos = await PermisosService.ObtenerPermisosAsync(usuario);
+        if (disposed || actual != revision)
+            return;
+
+        var administrador = usuario.IsInRole("SuperAdmin") || usuario.IsInRole("AdminSistemas");
+
+        // Se reflejan los requisitos de lectura de los controladores de fase 13.5.
+        PuedeVerUsuarios = administrador && permisos.Contains(Permissions.Usuarios.Lectura);
+        PuedeVerRoles = administrador && permisos.Contains(Permissions.Roles.Lectura);
+        PuedeVerDepartamentos = permisos.Contains(Permissions.Departamentos.Lectura);
+        PuedeVerAuditoria = permisos.Contains(Permissions.Auditoria.Lectura);
+    }
+
+    private void AlCambiarRuta(object? sender, LocationChangedEventArgs args)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            var consulta = ActualizarAccesosAsync();
+            StateHasChanged();
+            await consulta;
+            if (!disposed) StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        ++revision;
+        Navigation.LocationChanged -= AlCambiarRuta;
+    }
 }

@@ -1,70 +1,69 @@
-﻿using FluentValidation;
-using MediatR;
-using Microsoft.EntityFrameworkCore;
-using SGC.AntonioAnte.Application.Common.Interfaces;
-using SGC.AntonioAnte.Domain.Seguridad.Entities;
-using SGC.AntonioAnte.Shared.DTOs.Common;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using SGC.AntonioAnte.Application.Common.Exceptions;
+using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Departamentos.Policies;
+using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
+using SGC.AntonioAnte.Domain.Seguridad.Entities;
+using SGC.AntonioAnte.Shared.Constants;
+using SGC.AntonioAnte.Shared.DTOs.Common;
 
-namespace SGC.AntonioAnte.Application.Seguridad.Departamentos.Commands
+namespace SGC.AntonioAnte.Application.Seguridad.Departamentos.Commands;
+
+public record CreateDepartamentoCommand(string Nombre, string? Descripcion) : IRequest<OperacionResultadoDto>;
+
+public sealed class CreateDepartamentoCommandValidator : AbstractValidator<CreateDepartamentoCommand>
 {
-    // 1. COMMAND
-    public record CreateDepartamentoCommand(string Nombre, string Descripcion) : IRequest<OperacionResultadoDto>;
-
-    // 2. VALIDATOR (FluentValidation)
-    public class CreateDepartamentoCommandValidator : AbstractValidator<CreateDepartamentoCommand>
+    public CreateDepartamentoCommandValidator()
     {
-        public CreateDepartamentoCommandValidator()
-        {
-            RuleFor(v => v.Nombre)
-                .NotEmpty().WithMessage("El nombre del departamento es obligatorio.")
-                .MaximumLength(100).WithMessage("El nombre no debe superar los 100 caracteres.");
-
-            RuleFor(v => v.Descripcion)
-                .MaximumLength(250).WithMessage("La descripción no debe superar los 250 caracteres.");
-        }
+        RuleFor(x => x.Nombre).NotEmpty().WithMessage("El nombre del departamento es obligatorio.")
+            .MaximumLength(100).WithMessage("El nombre no debe superar los 100 caracteres.");
+        RuleFor(x => x.Descripcion).MaximumLength(250)
+            .WithMessage("La descripción no debe superar los 250 caracteres.");
     }
+}
 
-    // 3. HANDLER
-    public class CreateDepartamentoCommandHandler : IRequestHandler<CreateDepartamentoCommand, OperacionResultadoDto>
+public sealed class CreateDepartamentoCommandHandler : IRequestHandler<CreateDepartamentoCommand, OperacionResultadoDto>
+{
+    private readonly IAuthorizationTransactionExecutor _executor;
+    private readonly ICurrentUserService _current;
+
+    public CreateDepartamentoCommandHandler(IAuthorizationTransactionExecutor executor, ICurrentUserService current)
     {
-        private readonly IApplicationDbContext _context;
-
-        public CreateDepartamentoCommandHandler(IApplicationDbContext context)
+        _executor = executor;
+        _current = current;
+    }
+    public Task<OperacionResultadoDto> Handle(CreateDepartamentoCommand request, CancellationToken cancellationToken)
+    {
+        var nuevoId = Guid.NewGuid();
+        return _executor.ExecuteAsync(async (context, manager, roles, ct) =>
         {
-            _context = context;
-        }
+            await context.BloquearGestionDepartamentosAsync(ct);
+            var actor = await AdministracionFuncionarioPolicy.ExigirActorAsync(context, manager, _current, ct);
+            await AdministracionFuncionarioPolicy.ExigirPermisosAsync(manager, actor, Permissions.Departamentos.Creacion);
+            // Reconocer un posible commit anterior si la estrategia de ejecución reintenta.
+            if (await context.Departamentos.AsNoTracking().AnyAsync(d => d.Id == nuevoId, ct))
+                return OperacionResultadoDto.Exito("Departamento registrado correctamente.", nuevoId);
 
-        public async Task<OperacionResultadoDto> Handle(CreateDepartamentoCommand request, CancellationToken cancellationToken)
-        {
-            // 🛡️ Validación de Duplicados
-            var nombreNorm = request.Nombre.Trim().ToLower();
-            var existeDuplicado = await _context.Departamentos
-                .AsNoTracking()
-                .AnyAsync(d => d.Nombre.ToLower() == nombreNorm, cancellationToken);
+            var nombre = request.Nombre.Trim();
+            if (await DepartamentoPolicy.NombreOcupadoAsync(context, nombre, null, ct))
+                return OperacionResultadoDto.Fallo("Ya existe un departamento con ese nombre.");
 
-            if (existeDuplicado)
+            context.Departamentos.Add(new Departamento
             {
-                return OperacionResultadoDto.Fallo($"Ya existe un departamento registrado con el nombre '{request.Nombre.Trim()}'.");
-            }
-
-            var nuevoDepartamento = new Departamento
-            {
-                Id = Guid.NewGuid(),
-                Nombre = request.Nombre.Trim(),
-                Descripcion = string.IsNullOrWhiteSpace(request.Descripcion) ? null : request.Descripcion.Trim(),
+                Id = nuevoId,
+                Nombre = nombre,
+                Descripcion = DepartamentoPolicy.NormalizarDescripcion(request.Descripcion),
                 EstadoActivo = true,
                 FechaCreacion = DateTime.UtcNow
-            };
-
-            _context.Departamentos.Add(nuevoDepartamento);
-
-            // 🔹 La auditoría CREAR_DEPARTAMENTO la genera automáticamente nuestro ApplicationDbContext
-            await _context.SaveChangesAsync(cancellationToken);
-
-            return OperacionResultadoDto.Exito("Departamento registrado exitosamente.");
-        }
+            });
+            await context.SaveChangesAsync(ct);
+            return OperacionResultadoDto.Exito("Departamento registrado correctamente.", nuevoId);
+        }, cancellationToken);
     }
 }

@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         [HttpPost("usuarios/{id:guid}/restablecer-password")]
         [Authorize(Roles = "SuperAdmin")]
         [EnableRateLimiting("PasswordRecovery")]
+        [Authorize(Policy = Permissions.Usuarios.RecuperacionAdministrativa)]
         public async Task<IActionResult> RestablecerPasswordAdmin(Guid id, CancellationToken ct)
         {
             var resultado = await _mediator.Send(new RestablecerPasswordAdminCommand(id), ct);

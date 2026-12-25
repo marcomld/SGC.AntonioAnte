@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         [HttpPost("{id:guid}/verificacion-correo")]
         [Authorize(Roles = "AdminSistemas,SuperAdmin")]
         [EnableRateLimiting("PasswordRecovery")]
+        [Authorize(Policy = Permissions.Usuarios.SolicitarVerificacion)]
         public async Task<IActionResult> Solicitar(Guid id, CancellationToken ct)
             => Responder(await _mediator.Send(new SolicitarVerificacionCorreoCommand(id), ct));
 

@@ -13,6 +13,7 @@ using SGC.AntonioAnte.Application.Seguridad.Auth.Settings;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Infrastructure.Persistence;
 using SGC.AntonioAnte.Infrastructure.Services.Seguridad;
+using SGC.AntonioAnte.Application.Seguridad.Auth.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -45,6 +46,18 @@ namespace SGC.AntonioAnte.Infrastructure
                         builder.UseNetTopologySuite();
                     }
                 ));
+
+            services.AddOptions<ActivacionSettings>()
+                .Bind(configuration.GetRequiredSection(ActivacionSettings.SectionName))
+                .Validate(settings => settings.EsValida() &&
+                    (configuration.GetSection("AuthRequestSecurity:AllowedOrigins")
+                        .Get<string[]>() ?? Array.Empty<string>())
+                        .Contains(new Uri(settings.UrlCliente)
+                            .GetLeftPart(UriPartial.Authority), StringComparer.Ordinal),
+                    "La activación requiere un origen HTTPS del cliente permitido.")
+                .ValidateOnStart();
+
+            services.AddScoped<ActivacionCuentaService>();
 
             // 2. Configuración de ASP.NET Core Identity (Nuestras entidades personalizadas)
             services.AddIdentity<Usuario, Rol>(options =>

@@ -11,107 +11,135 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
-{
-    public record LoginCommand(string Identificacion, string Password, bool Recordarme,
-        string? RefreshTokenAnterior = null) : IRequest<ResultadoSesion>;
+namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands;
 
-    public class LoginCommandValidator : AbstractValidator<LoginCommand>
+public record LoginCommand(string Identificacion, string Password, bool Recordarme,
+    string? RefreshTokenAnterior = null) : IRequest<ResultadoSesion>
+{
+    public override string ToString() => nameof(LoginCommand);
+}
+
+public class LoginCommandValidator : AbstractValidator<LoginCommand>
+{
+    public LoginCommandValidator()
     {
-        public LoginCommandValidator()
-        {
-            RuleFor(x => x.Identificacion).NotEmpty().WithMessage("Debe proporcionar la identificación.")
-                .MaximumLength(50).WithMessage("La identificación supera la longitud permitida.");
-            RuleFor(x => x.Password).NotEmpty().WithMessage("Debe proporcionar la contraseña.")
-                .MaximumLength(256).WithMessage("La contraseña supera la longitud permitida.");
-        }
+        RuleFor(x => x.Identificacion).NotEmpty().WithMessage("Debe proporcionar la identificación.")
+            .MaximumLength(50).WithMessage("La identificación supera la longitud permitida.");
+        RuleFor(x => x.Password).NotEmpty().WithMessage("Debe proporcionar la contraseña.")
+            .MaximumLength(256).WithMessage("La contraseña supera la longitud permitida.");
+    }
+}
+
+public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion>
+{
+    private readonly UserManager<Usuario> _userManager;
+    private readonly ISesionService _sesionService;
+    private readonly IDummyPasswordVerifier _dummyVerifier;
+    private readonly IApplicationDbContext _context;
+    private readonly ICurrentUserService _currentUserService;
+    private readonly ISecurityTransactionExecutor _executor;
+
+    public LoginCommandHandler(UserManager<Usuario> userManager, ISesionService sesionService,
+        IDummyPasswordVerifier dummyVerifier, IApplicationDbContext context,
+        ICurrentUserService currentUserService, ISecurityTransactionExecutor executor)
+    {
+        _userManager = userManager; _sesionService = sesionService; _dummyVerifier = dummyVerifier;
+        _context = context; _currentUserService = currentUserService; _executor = executor;
     }
 
-    public class LoginCommandHandler : IRequestHandler<LoginCommand, ResultadoSesion>
+    public async Task<ResultadoSesion> Handle(LoginCommand request, CancellationToken cancellationToken)
     {
-        private readonly UserManager<Usuario> _userManager;
-        private readonly ISesionService _sesionService;
-        private readonly IDummyPasswordVerifier _dummyVerifier;
-        private readonly IApplicationDbContext _context;
-        private readonly ICurrentUserService _currentUserService;
-
-        public LoginCommandHandler(UserManager<Usuario> userManager, ISesionService sesionService,
-            IDummyPasswordVerifier dummyVerifier, IApplicationDbContext context, ICurrentUserService currentUserService)
+        var nombre = request.Identificacion.Trim();
+        var candidato = await _userManager.FindByNameAsync(nombre);
+        if (candidato == null)
         {
-            _userManager = userManager; _sesionService = sesionService; _dummyVerifier = dummyVerifier;
-            _context = context; _currentUserService = currentUserService;
+            _dummyVerifier.Verificar(request.Password);
+            Auditar(_context, null, AuditActions.LoginFallido, "Credenciales incorrectas.");
+            await _context.SaveChangesAsync(cancellationToken);
+            throw CredencialesInvalidas();
         }
 
-        public async Task<ResultadoSesion> Handle(LoginCommand request, CancellationToken cancellationToken)
+        var resultado = await _executor.ExecuteAsync<(string? Stamp, Exception? Error)>(
+            candidato.Id, async (context, manager, ct) =>
         {
-            var usuario = await _userManager.FindByNameAsync(request.Identificacion.Trim());
-            // Las cuentas sin contraseña no pueden autenticarse ni acumular bloqueo mediante intentos de login.
-            // No revelar si la identificación corresponde a una cuenta pendiente de activación.
-            if (usuario == null || !await _userManager.HasPasswordAsync(usuario))
+            var usuario = await manager.FindByNameAsync(nombre);
+            if (usuario == null || usuario.Id != candidato.Id || !await manager.HasPasswordAsync(usuario))
             {
                 _dummyVerifier.Verificar(request.Password);
-                await RegistrarAuditoriaAsync(usuario?.Id, AuditActions.LoginFallido, "Credenciales incorrectas.", cancellationToken);
-                throw CredencialesInvalidas();
+                Auditar(context, usuario?.Id == candidato.Id ? candidato.Id : null,
+                    AuditActions.LoginFallido, "Credenciales incorrectas.");
+                return (null, CredencialesInvalidas());
             }
-            var securityStamp = usuario.SecurityStamp ?? string.Empty;
-            if (await _userManager.IsLockedOutAsync(usuario))
+
+            if (await manager.IsLockedOutAsync(usuario))
             {
                 _dummyVerifier.Verificar(request.Password);
-                throw CrearExcepcionBloqueo(usuario);
+                Auditar(context, usuario.Id, AuditActions.CuentaBloqueadaConsulta, "Acceso rechazado por bloqueo vigente.");
+                return (null, CrearExcepcionBloqueo(usuario));
             }
-            var passwordCorrecta = await _userManager.CheckPasswordAsync(usuario, request.Password);
-            if (!passwordCorrecta)
+
+            if (!await manager.CheckPasswordAsync(usuario, request.Password))
             {
-                ComprobarResultadoIdentity(await _userManager.AccessFailedAsync(usuario));
-                if (await _userManager.IsLockedOutAsync(usuario))
+                if (await manager.GetLockoutEnabledAsync(usuario))
+                    ComprobarResultadoIdentity(await manager.AccessFailedAsync(usuario));
+                if (await manager.IsLockedOutAsync(usuario))
                 {
-                    await RegistrarAuditoriaAsync(usuario.Id, AuditActions.CuentaBloqueada, "Se alcanzó el límite de intentos fallidos.", cancellationToken);
-                    throw CrearExcepcionBloqueo(usuario);
+                    Auditar(context, usuario.Id, AuditActions.CuentaBloqueada, "Se alcanzó el límite de intentos fallidos.");
+                    return (null, CrearExcepcionBloqueo(usuario));
                 }
-                await RegistrarAuditoriaAsync(usuario.Id, AuditActions.LoginFallido, "Credenciales incorrectas.", cancellationToken);
-                throw CredencialesInvalidas();
+                Auditar(context, usuario.Id, AuditActions.LoginFallido, "Credenciales incorrectas.");
+                return (null, CredencialesInvalidas());
             }
+
             if (!usuario.EstadoActivo)
             {
-                await RegistrarAuditoriaAsync(usuario.Id, AuditActions.CuentaInactiva, "Acceso rechazado a funcionario inactivo.", cancellationToken);
-                throw new AuthException(AuthErrorCodes.CuentaInactiva, "El acceso al sistema se encuentra deshabilitado.", 403);
+                Auditar(context, usuario.Id, AuditActions.CuentaInactiva, "Acceso rechazado a funcionario inactivo.");
+                return (null, new AuthException(AuthErrorCodes.CuentaInactiva,
+                    "El acceso al sistema se encuentra deshabilitado.", 403));
             }
-            // Identity no aplica automáticamente SignInOptions a nuestro login JWT personalizado.
-            // Activar esta política antes del arranque limpio, una vez definido el bootstrap de cuentas privilegiadas.
-            if (_userManager.Options.SignIn.RequireConfirmedEmail && !usuario.EmailConfirmed)
+            if (manager.Options.SignIn.RequireConfirmedEmail && !usuario.EmailConfirmed)
             {
-                await RegistrarAuditoriaAsync(usuario.Id, AuditActions.LoginFallido, "Correo pendiente de verificación.", cancellationToken);
-                throw new AuthException("CORREO_NO_VERIFICADO", "Verifique su correo mediante la opción de activación o recuperación de contraseña.", 403);
+                Auditar(context, usuario.Id, AuditActions.LoginFallido, "Correo pendiente de verificación.");
+                return (null, new AuthException("CORREO_NO_VERIFICADO",
+                    "Verifique su correo mediante la opción de activación o recuperación de contraseña.", 403));
             }
-            ComprobarResultadoIdentity(await _userManager.ResetAccessFailedCountAsync(usuario));
-            if (usuario.SecurityStamp != securityStamp) securityStamp = usuario.SecurityStamp ?? string.Empty;
-            return await _sesionService.CrearSesionAsync(usuario.Id, securityStamp, request.Recordarme,
-                request.RefreshTokenAnterior, cancellationToken);
-        }
-        private static AuthException CredencialesInvalidas() => new(AuthErrorCodes.CredencialesInvalidas,
-            "La identificación o contraseña son incorrectas.", 401);
-        private static LoginBloqueadoException CrearExcepcionBloqueo(Usuario usuario)
+            ComprobarResultadoIdentity(await manager.ResetAccessFailedCountAsync(usuario));
+            return (usuario.SecurityStamp ?? string.Empty, null);
+        }, cancellationToken);
+
+        // Los rechazos previstos se lanzan después del commit de su auditoría y contador.
+        if (resultado.Error != null) throw resultado.Error;
+        // No anidar locks: el servicio de sesión vuelve a comprobar el estado y sello.
+        return await _sesionService.CrearSesionAsync(candidato.Id, resultado.Stamp!,
+            request.Recordarme, request.RefreshTokenAnterior, cancellationToken);
+    }
+
+    private static AuthException CredencialesInvalidas() => new(AuthErrorCodes.CredencialesInvalidas,
+        "La identificación o contraseña son incorrectas.", 401);
+
+    private static LoginBloqueadoException CrearExcepcionBloqueo(Usuario usuario)
+    {
+        var segundos = Math.Max(0, (int)Math.Ceiling(((usuario.LockoutEnd ?? DateTimeOffset.UtcNow) - DateTimeOffset.UtcNow).TotalSeconds));
+        return new LoginBloqueadoException(segundos);
+    }
+
+    private static void ComprobarResultadoIdentity(IdentityResult resultado)
+    {
+        if (resultado.Succeeded) return;
+        foreach (var error in resultado.Errors)
+            if (error.Code == "ConcurrencyFailure") throw new AuthException(AuthErrorCodes.ConflictoConcurrencia,
+                "Otra operación modificó el estado de la cuenta. Intente nuevamente.", 409);
+        throw new InvalidOperationException("No se pudo actualizar el estado de autenticación.");
+    }
+
+    private void Auditar(IApplicationDbContext context, Guid? destino, string accion, string detalle)
+    {
+        context.Auditorias.Add(new Auditoria
         {
-            var segundos = Math.Max(0, (int)Math.Ceiling(((usuario.LockoutEnd ?? DateTimeOffset.UtcNow) - DateTimeOffset.UtcNow).TotalSeconds));
-            return new LoginBloqueadoException(segundos);
-        }
-        private static void ComprobarResultadoIdentity(IdentityResult resultado)
-        {
-            if (resultado.Succeeded) return;
-            foreach (var error in resultado.Errors)
-                if (error.Code == "ConcurrencyFailure") throw new AuthException(AuthErrorCodes.ConflictoConcurrencia,
-                    "Otra operación modificó el estado de la cuenta. Intente nuevamente.", 409);
-            throw new InvalidOperationException("No se pudo actualizar el estado de autenticación.");
-        }
-        private async Task RegistrarAuditoriaAsync(Guid? usuarioId, string accion, string detalle, CancellationToken cancellationToken)
-        {
-            _context.Auditorias.Add(new Auditoria
-            {
-                UsuarioId = usuarioId, Accion = accion, Entidad = "Usuario", EntidadId = usuarioId?.ToString(),
-                DatosAdicionales = detalle, DireccionIp = _currentUserService.IpAddress,
-                Navegador = _currentUserService.UserAgent, FechaCreacion = DateTime.UtcNow
-            });
-            await _context.SaveChangesAsync(cancellationToken);
-        }
+            UsuarioId = null, Accion = accion, Entidad = "Usuario", EntidadId = destino?.ToString(),
+            DatosAdicionales = AuditDetail.Verificado(detalle),
+            DireccionIp = _currentUserService.IpAddress, Navegador = _currentUserService.UserAgent,
+            FechaCreacion = DateTime.UtcNow
+        });
     }
 }

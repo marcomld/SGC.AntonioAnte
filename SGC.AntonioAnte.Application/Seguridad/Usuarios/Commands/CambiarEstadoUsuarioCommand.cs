@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using FluentValidation;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
@@ -32,7 +33,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         {
             return _executor.ExecuteAsync(request.Id, async (context, manager, ct) =>
             {
+                await context.BloquearGestionDepartamentosAsync(ct);
                 var actor = await AdministracionFuncionarioPolicy.ExigirActorAsync(context, manager, _current, ct);
+                await AdministracionFuncionarioPolicy.ExigirPermisosAsync(manager, actor,
+                    request.EstadoActivo ? Permissions.Usuarios.Activacion : Permissions.Usuarios.Desactivacion);
                 if (actor.Id == request.Id) throw new AuthException(AuthErrorCodes.AccesoDenegado, "No puede modificar el estado de su propia cuenta.", 403);
                 var u = await manager.FindByIdAsync(request.Id.ToString());
                 if (u == null) return OperacionResultadoDto.Fallo("Funcionario no encontrado.");
@@ -40,6 +44,12 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     throw new AuthException(AuthErrorCodes.AccesoDenegado, "Las cuentas administrativas requieren un procedimiento específico.", 403);
                 if (u.EstadoActivo == request.EstadoActivo)
                     return OperacionResultadoDto.Exito("El funcionario ya se encuentra en el estado solicitado.", u.Id);
+                if (request.EstadoActivo &&
+                    (!u.DepartamentoId.HasValue || !await context.Departamentos.AsNoTracking().AnyAsync(
+                        d => d.Id == u.DepartamentoId.Value && d.EstadoActivo, ct)))
+                    return OperacionResultadoDto.Fallo(
+                        "Antes de habilitar al funcionario, asígnele un departamento activo.");
+
                 var ahora = DateTime.UtcNow;
                 u.EstadoActivo = request.EstadoActivo;
                 var sesiones = 0;
@@ -51,7 +61,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     if (invalidada) context.Auditorias.Add(new Auditoria
                     {
                         UsuarioId = actor.Id, Accion = AuditActions.InvalidarRecuperacionPassword,
-                        Entidad = "Usuario", EntidadId = u.Id.ToString(), DatosAdicionales = "Recuperación invalidada por desactivación del funcionario.",
+                        Entidad = "Usuario", EntidadId = u.Id.ToString(), DatosAdicionales = AuditDetail.Verificado("Recuperación invalidada por desactivación del funcionario."),
                         DireccionIp = _current.IpAddress, Navegador = _current.UserAgent, FechaCreacion = ahora
                     });
                 }

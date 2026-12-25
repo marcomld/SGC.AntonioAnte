@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,8 +19,14 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
     public class UsuariosController : ControllerBase
     {
         private readonly IMediator _mediator;
-        public UsuariosController(IMediator mediator) => _mediator = mediator;
+        private readonly IAuthorizationService _authorization;
+        public UsuariosController(IMediator mediator, IAuthorizationService authorization)
+        {
+            _mediator = mediator;
+            _authorization = authorization;
+        }
         [HttpGet]
+        [Authorize(Policy = Permissions.Usuarios.Lectura)]
         public async Task<IActionResult> ObtenerPaginado([FromQuery] string? busqueda, [FromQuery] bool? estadoActivo,
             [FromQuery] Guid? departamentoId, [FromQuery] int pagina = 1, [FromQuery] int registrosPorPagina = 10,
             CancellationToken cancellationToken = default)
@@ -28,6 +35,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
             return Ok(await _mediator.Send(new GetUsuariosQuery(busqueda, estadoActivo, departamentoId, pagina, registrosPorPagina), cancellationToken));
         }
         [HttpGet("{id:guid}")]
+        [Authorize(Policy = Permissions.Usuarios.Lectura)]
         public async Task<IActionResult> ObtenerDetalle(Guid id, CancellationToken ct)
         {
             var resultado = await _mediator.Send(new GetUsuarioDetalleQuery(id), ct);
@@ -35,23 +43,34 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
             return Ok(resultado);
         }
         [HttpPost]
+        [Authorize(Policy = Permissions.Usuarios.Creacion)]
         public async Task<IActionResult> Registrar([FromBody] CreateUsuarioDto dto, CancellationToken ct)
             => Responder(await _mediator.Send(new CreateUsuarioCommand(dto.Identificacion, dto.Nombres, dto.Apellidos, dto.Email, dto.DepartamentoId, dto.RolAsignado), ct));
         [HttpPut("{id:guid}")]
+        [Authorize(Policy = Permissions.Usuarios.Edicion)]
         public async Task<IActionResult> Actualizar(Guid id, [FromBody] UpdateUsuarioDto dto, CancellationToken ct)
             => Responder(await _mediator.Send(new UpdateUsuarioCommand(id, dto.Nombres, dto.Apellidos, dto.Email, dto.DepartamentoId), ct));
         [HttpPut("{id:guid}/cambiar-estado")]
         public async Task<IActionResult> CambiarEstado(Guid id, [FromBody] CambiarEstadoUsuarioDto dto, CancellationToken ct)
         {
             if (!dto.EstadoActivo.HasValue) return BadRequest(new { mensaje = "Debe indicar el estado solicitado." });
+            var permiso = dto.EstadoActivo.Value
+                ? Permissions.Usuarios.Activacion
+                : Permissions.Usuarios.Desactivacion;
+
+            var autorizado = await _authorization.AuthorizeAsync(User, permiso);
+            if (!autorizado.Succeeded) return Forbid("Bearer");
+
             return Responder(await _mediator.Send(new CambiarEstadoUsuarioCommand(id, dto.EstadoActivo.Value), ct));
         }
         [HttpPost("{id:guid}/activacion")]
         [EnableRateLimiting("PasswordRecovery")]
+        [Authorize(Policy = Permissions.Usuarios.ReenviarActivacion)]
         public async Task<IActionResult> SolicitarActivacion(Guid id, CancellationToken ct)
             => Responder(await _mediator.Send(new SolicitarActivacionUsuarioCommand(id), ct));
         [Authorize(Roles = "SuperAdmin")]
         [HttpPost("{id:guid}/permisos")]
+        [Authorize(Policy = Permissions.Usuarios.AsignarPermisos)]
         public async Task<IActionResult> AsignarPermiso(Guid id, [FromBody] UserPermissionDto dto, CancellationToken ct)
             => Responder(await _mediator.Send(new AsignarPermisoUsuarioCommand(id, dto.TipoClaim, dto.ValorClaim), ct));
         private IActionResult Responder(OperacionResultadoDto resultado)

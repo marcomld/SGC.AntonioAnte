@@ -11,9 +11,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces
     {
         Task<OperacionResultadoDto> CrearRolAsync(string nombre, string descripcion, CancellationToken cancellationToken);
         Task<OperacionResultadoDto> CambiarRolUsuarioAsync(Guid usuarioId, string nombreRol, bool asignar, CancellationToken cancellationToken);
-        Task<OperacionResultadoDto> ActualizarPermisosUsuarioAsync(Guid usuarioId, List<PermissionDto> permisos, CancellationToken cancellationToken);
+        Task<OperacionResultadoDto> ActualizarPermisosUsuarioAsync(Guid usuarioId, List<PermissionDto> permisos, string versionMatriz, CancellationToken cancellationToken);
         Task<OperacionResultadoDto> AsignarPermisoUsuarioAsync(Guid usuarioId, string tipoClaim, string valorClaim, CancellationToken cancellationToken);
-        Task<OperacionResultadoDto> ActualizarPermisosRolAsync(Guid rolId, List<PermissionDto> permisos, CancellationToken cancellationToken);
+        Task<OperacionResultadoDto> ActualizarPermisosRolAsync(Guid rolId, List<PermissionDto> permisos, string versionMatriz, CancellationToken cancellationToken);
         Task<OperacionResultadoDto> ActualizarRolAsync(Guid rolId, string nombre, string descripcion, CancellationToken cancellationToken);
         Task<OperacionResultadoDto> EliminarRolAsync(Guid rolId, CancellationToken cancellationToken);
     }

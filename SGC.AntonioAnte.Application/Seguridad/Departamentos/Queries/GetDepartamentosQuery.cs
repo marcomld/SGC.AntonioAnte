@@ -1,74 +1,65 @@
-﻿using MediatR;
-using Microsoft.EntityFrameworkCore;
-using SGC.AntonioAnte.Application.Common.Interfaces;
-using SGC.AntonioAnte.Shared.DTOs.Common;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad.Departamentos;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using SGC.AntonioAnte.Application.Common.Exceptions;
+using SGC.AntonioAnte.Application.Common.Interfaces;
+using SGC.AntonioAnte.Application.Seguridad.Departamentos.Policies;
+using SGC.AntonioAnte.Shared.Constants;
+using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.Shared.DTOs.Seguridad.Departamentos;
 
-namespace SGC.AntonioAnte.Application.Seguridad.Departamentos.Queries
+namespace SGC.AntonioAnte.Application.Seguridad.Departamentos.Queries;
+
+public record GetDepartamentosQuery(string? Busqueda = null, bool? EstadoActivo = null,
+    int Pagina = 1, int RegistrosPorPagina = 10) : IRequest<ResultadoPaginadoDto<DepartamentoDto>>;
+
+public sealed class GetDepartamentosQueryHandler : IRequestHandler<GetDepartamentosQuery, ResultadoPaginadoDto<DepartamentoDto>>
 {
-    // 1. QUERY
-    public record GetDepartamentosQuery(
-        string? Busqueda = null,
-        bool? EstadoActivo = null,
-        int Pagina = 1,
-        int RegistrosPorPagina = 10
-    ) : IRequest<ResultadoPaginadoDto<DepartamentoDto>>;
+    private readonly IApplicationDbContext _context;
+    public GetDepartamentosQueryHandler(IApplicationDbContext context) => _context = context;
 
-    // 2. HANDLER
-    public class GetDepartamentosQueryHandler : IRequestHandler<GetDepartamentosQuery, ResultadoPaginadoDto<DepartamentoDto>>
+    public async Task<ResultadoPaginadoDto<DepartamentoDto>> Handle(GetDepartamentosQuery request, CancellationToken ct)
     {
-        private readonly IApplicationDbContext _context;
+        if (request.Busqueda?.Length > 100)
+            throw new AuthException(AuthErrorCodes.ValidacionFallida, "La búsqueda no puede superar 100 caracteres.", 400);
 
-        public GetDepartamentosQueryHandler(IApplicationDbContext context)
+        var query = _context.Departamentos.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(request.Busqueda))
         {
-            _context = context;
+            var texto = request.Busqueda.Trim().ToUpperInvariant();
+            query = query.Where(d => d.Nombre.ToUpper().Contains(texto) ||
+                (d.Descripcion != null && d.Descripcion.ToUpper().Contains(texto)));
         }
 
-        public async Task<ResultadoPaginadoDto<DepartamentoDto>> Handle(GetDepartamentosQuery request, CancellationToken cancellationToken)
+        if (request.EstadoActivo.HasValue)
+            query = query.Where(d => d.EstadoActivo == request.EstadoActivo.Value);
+
+        var pagina = Math.Max(1, request.Pagina);
+        var cantidad = request.RegistrosPorPagina < 1 ? 10 : Math.Min(request.RegistrosPorPagina, 100);
+        var total = await query.CountAsync(ct);
+        var salto = (long)(pagina - 1) * cantidad;
+        if (salto >= total)
+            return ResultadoPaginadoDto<DepartamentoDto>.Crear(new List<DepartamentoDto>(), total, pagina, cantidad);
+
+        var filas = await query.OrderBy(d => d.Nombre).ThenBy(d => d.Id)
+            .Skip((int)salto).Take(cantidad)
+            .Select(d => new
+            {
+                d.Id, d.Nombre, d.Descripcion, d.EstadoActivo,
+                TieneFuncionariosActivos = d.Usuarios.Any(u => u.EstadoActivo)
+            })
+            .ToListAsync(ct);
+        var items = filas.Select(d => new DepartamentoDto
         {
-            var query = _context.Departamentos.AsNoTracking().AsQueryable();
+            Id = d.Id, Nombre = d.Nombre, Descripcion = d.Descripcion ?? string.Empty,
+            EstadoActivo = d.EstadoActivo, TieneFuncionariosActivos = d.TieneFuncionariosActivos,
+            Version = DepartamentoPolicy.Versionar(d.Id, d.Nombre, d.Descripcion, d.EstadoActivo)
+        }).ToList();
 
-            if (!string.IsNullOrWhiteSpace(request.Busqueda))
-            {
-                var busquedaNorm = request.Busqueda.Trim().ToLower();
-                query = query.Where(d =>
-                    d.Nombre.ToLower().Contains(busquedaNorm) ||
-                    (d.Descripcion != null && d.Descripcion.ToLower().Contains(busquedaNorm)));
-            }
-
-            if (request.EstadoActivo.HasValue)
-            {
-                query = query.Where(d => d.EstadoActivo == request.EstadoActivo.Value);
-            }
-
-            var totalRegistros = await query.CountAsync(cancellationToken);
-
-            int pagina = request.Pagina < 1 ? 1 : request.Pagina;
-            int registrosPorPagina = request.RegistrosPorPagina < 1 ? 10 : request.RegistrosPorPagina;
-
-            var items = await query
-                .OrderBy(d => d.Nombre)
-                .Skip((pagina - 1) * registrosPorPagina)
-                .Take(registrosPorPagina)
-                .Select(d => new DepartamentoDto
-                {
-                    Id = d.Id,
-                    Nombre = d.Nombre,
-                    Descripcion = d.Descripcion ?? string.Empty,
-                    EstadoActivo = d.EstadoActivo
-                })
-                .ToListAsync(cancellationToken);
-
-            return ResultadoPaginadoDto<DepartamentoDto>.Crear(
-                items,
-                totalRegistros,
-                pagina,
-                registrosPorPagina);
-        }
+        return ResultadoPaginadoDto<DepartamentoDto>.Crear(items, total, pagina, cantidad);
     }
 }

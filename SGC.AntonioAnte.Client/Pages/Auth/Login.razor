@@ -80,7 +80,16 @@
                                 <InputCheckbox id="rememberMe" class="form-check-input" @bind-Value="credenciales.Recordarme" disabled="@(procesando || CuentaBloqueada)" />
                                 <label class="form-check-label text-muted small" for="rememberMe">Recordarme</label>
                             </div>
-                            <button type="button" class="btn btn-link p-0 text-decoration-none small fw-semibold link-accent" disabled="@procesando" @onclick="IrARecuperacion">Activar cuenta / recuperar contraseña</button>
+                            <div class="d-flex flex-wrap gap-3">
+                                <button type="button" class="btn btn-link p-0 text-decoration-none small fw-semibold link-accent"
+                                        disabled="@procesando" @onclick="IrARecuperacion">
+                                    ¿Olvidaste tu contraseña?
+                                </button>
+                                <button type="button" class="btn btn-link p-0 text-decoration-none small fw-semibold link-accent"
+                                        disabled="@procesando" @onclick='() => Navigation.NavigateTo("activar-cuenta")'>
+                                    Activar cuenta
+                                </button>
+                            </div>
                         </div>
                         <div class="d-grid gap-2 mb-4">
                             <button type="submit" class="btn btn-primary btn-lg shadow-hover fw-semibold" disabled="@(procesando || CuentaBloqueada)">
@@ -255,7 +264,7 @@
             new Uri(Navigation.BaseUri).IsBaseOf(destino))
         {
             var ruta = Navigation.ToBaseRelativePath(destino.AbsoluteUri).Split('?', '#')[0].TrimEnd('/');
-            if (!new[] { "login", "recuperar-password", "validar-otp", "nueva-password" }.Contains(ruta, StringComparer.OrdinalIgnoreCase))
+            if (!new[] { "login", "recuperar-password", "validar-otp", "nueva-password", "activar-cuenta" }.Contains(ruta, StringComparer.OrdinalIgnoreCase))
             {
                 Navigation.NavigateTo(destino.AbsoluteUri, replace: true);
                 return;

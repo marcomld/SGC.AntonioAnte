@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Models;
@@ -288,7 +288,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                                 EntidadId = null,
 
                                 DatosAdicionales =
-                                    $"Refresh Tokens eliminados: " +
+                                    AuditDetail.Verificado($"Refresh Tokens eliminados: " +
                                     $"{resultado.RefreshTokensEliminados}. " +
                                     $"Sesiones eliminadas: " +
                                     $"{resultado.SesionesEliminadas}. " +
@@ -297,7 +297,7 @@ namespace SGC.AntonioAnte.Infrastructure.Services.Seguridad
                                     $"Reset Tokens invalidados: " +
                                     $"{resultado.ResetTokensInvalidados}. " +
                                     $"Recuperaciones eliminadas: " +
-                                    $"{resultado.RecuperacionesEliminadas}.",
+                                    $"{resultado.RecuperacionesEliminadas}."),
 
                                 DireccionIp = string.Empty,
 

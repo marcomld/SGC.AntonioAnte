@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,9 +71,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Auth.Commands
                 context.Auditorias.Add(new Auditoria
                 {
                     UsuarioId = actor.Id,
-                    Accion = "SOLICITAR_RESTABLECIMIENTO_ADMIN",
+                    Accion = AuditActions.SolicitarRestablecimientoAdmin,
                     Entidad = "Usuario", EntidadId = usuario.Id.ToString(),
-                    DatosAdicionales = "Solicitud administrativa de recuperación. No se ha confirmado un envío ni un cambio de contraseña.",
+                    DatosAdicionales = AuditDetail.Verificado("Solicitud administrativa de recuperación. No se ha confirmado un envío ni un cambio de contraseña."),
                     DireccionIp = _current.IpAddress, Navegador = _current.UserAgent,
                     FechaCreacion = ahora
                 });

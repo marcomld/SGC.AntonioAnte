@@ -1,10 +1,15 @@
-﻿@page "/seguridad/roles"
-@attribute [Authorize(Roles = "AdminSistemas,SuperAdmin")]
+@page "/seguridad/roles"
+@attribute [Authorize(Policy = Permissions.Roles.Lectura, Roles = "AdminSistemas,SuperAdmin")]
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using SGC.AntonioAnte.Shared.Constants
+@using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization
 
+@inject AuthenticationStateProvider AuthStateProvider
+@inject PermisosCliente ServicioPermisos
 @inject IRoleService RoleService
 @inject IUsuarioService UserService
 
@@ -17,10 +22,13 @@
             </h2>
             <p class="text-muted small mb-0">Parametrización de niveles de acceso, matriz de claims y roles institucionales del GAD Municipal.</p>
         </div>
-        <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrearRol">
+        @if (accesos.Principal(Permissions.Roles.Creacion))
+        {
+            <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrearRol">
             <i class="bi bi-shield-plus"></i>
             <span>Nuevo Rol</span>
         </button>
+        }
     </div>
 
     @if (!string.IsNullOrEmpty(feedbackMensaje))
@@ -49,7 +57,7 @@
         <div class="row g-4">
             @foreach (var role in roles)
             {
-                var usuariosDelRol = todosLosUsuarios.Count(u => u.Roles != null && u.Roles.Contains(role.Nombre));
+                var usuariosDelRol = role.CantidadUsuarios;
 
                 <div class="col-md-6 col-lg-4 col-xl-3">
                     <div class="card h-100 border-0 shadow-lg bg-white role-card rounded-4 overflow-hidden">
@@ -63,7 +71,7 @@
                                 <div>
                                     <h5 class="fw-bold text-dark mb-0">@role.Nombre</h5>
                                     <div class="d-flex gap-2 mt-1">
-                                        @if (role.Nombre == "AdminSistemas" || role.Nombre == "SuperAdmin")
+                                        @if (RolReservado(role.Nombre) || RolBase(role.Nombre))
                                         {
                                             <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-2.5">Sistema Base</span>
                                         }
@@ -75,15 +83,21 @@
                                 </div>
                             </div>
 
-                            @if (role.Nombre != "AdminSistemas" && role.Nombre != "SuperAdmin")
+                            @if (!RolReservado(role.Nombre) && (accesos.Principal(Permissions.Roles.Edicion) || accesos.Principal(Permissions.Roles.Eliminacion)))
                             {
                                 <div class="d-flex align-items-center gap-2">
-                                    <button class="btn btn-link text-muted p-0 hover-primary" @onclick="() => AbrirModalEditarRol(role)" title="Editar Rol">
+                                    @if (accesos.Principal(Permissions.Roles.Edicion))
+                                    {
+                                        <button class="btn btn-link text-muted p-0 hover-primary" @onclick="() => AbrirModalEditarRol(role)" title="Editar Rol">
                                         <i class="bi bi-pencil fs-5"></i>
                                     </button>
-                                    <button class="btn btn-link text-muted p-0 hover-danger" @onclick="() => SolicitarEliminarRol(role)" title="Eliminar Rol">
+                                    }
+                                    @if (accesos.Principal(Permissions.Roles.Eliminacion) && !RolBase(role.Nombre) && role.CantidadUsuarios == 0)
+                                    {
+                                        <button class="btn btn-link text-muted p-0 hover-danger" @onclick="() => SolicitarEliminarRol(role)" title="Eliminar Rol">
                                         <i class="bi bi-trash fs-5"></i>
                                     </button>
+                                    }
                                 </div>
                             }
                         </div>
@@ -103,21 +117,30 @@
 
                         <div class="card-footer bg-transparent border-0 px-4 pb-4 pt-0">
                             <div class="d-grid gap-2">
-                                <button class="btn btn-outline-primary btn-sm fw-semibold d-flex align-items-center justify-content-center gap-2 py-2"
+                                @if (accesos.Administrar(Permissions.Roles.ConsultarPermisos))
+                                {
+                                    <button class="btn btn-outline-primary btn-sm fw-semibold d-flex align-items-center justify-content-center gap-2 py-2"
                                         @onclick="() => AbrirModalPermisos(role)">
                                     <i class="bi bi-key-fill"></i> Matriz de Permisos
                                 </button>
+                                }
 
                                 <div class="btn-group w-100" role="group">
-                                    <button type="button" class="btn btn-outline-success btn-sm fw-semibold w-50 py-1.5"
+                                    @if (!RolReservado(role.Nombre) && accesos.Principal(Permissions.Roles.Asignacion))
+                                    {
+                                        <button type="button" class="btn btn-outline-success btn-sm fw-semibold w-50 py-1.5"
                                             @onclick="() => AbrirModalAsignar(role, true)">
                                         <i class="bi bi-person-plus-fill me-1"></i> Asignar
                                     </button>
-                                    <button type="button" class="btn btn-outline-secondary btn-sm fw-semibold w-50 py-1.5"
+                                    }
+                                    @if (!RolReservado(role.Nombre) && accesos.Principal(Permissions.Roles.Desasignacion))
+                                    {
+                                        <button type="button" class="btn btn-outline-secondary btn-sm fw-semibold w-50 py-1.5"
                                             @onclick="() => AbrirModalAsignar(role, false)"
                                             disabled="@(usuariosDelRol == 0)">
                                         <i class="bi bi-person-dash-fill me-1"></i> Quitar
                                     </button>
+                                    }
                                 </div>
                             </div>
                         </div>
@@ -184,7 +207,7 @@
                     <EditForm Model="@modeloEditarRol" OnValidSubmit="EjecutarEditarRol">
                         <DataAnnotationsValidator />
                         <div class="form-floating mb-3">
-                            <InputText id="txtNombreRolEdit" class="form-control" @bind-Value="modeloEditarRol.Nombre" placeholder="Nombre" disabled="@procesando" />
+                            <InputText id="txtNombreRolEdit" class="form-control" @bind-Value="modeloEditarRol.Nombre" placeholder="Nombre" disabled="@(procesando || roles.Any(r => r.Id == idRolEditar && RolBase(r.Nombre)))" />
                             <label for="txtNombreRolEdit">Nombre del Rol</label>
                             <ValidationMessage For="@(() => modeloEditarRol.Nombre)" class="text-danger small mt-1" />
                         </div>
@@ -263,6 +286,7 @@
                                                         <input class="form-check-input m-0 fs-5 mt-1 cursor-pointer" type="checkbox"
                                                                id="rol_perm_@clavePermiso"
                                                                checked="@estaActivo"
+                                                               disabled="@(!PuedeEditarMatriz || procesando || !PermisosDelegables.EsDelegable(perm.ValorClaim))"
                                                                @onchange="@(e => AlternarPermiso(clavePermiso, e.Value))" />
                                                     </div>
                                                     <div class="flex-grow-1">
@@ -271,6 +295,18 @@
                                                                 @(string.IsNullOrWhiteSpace(perm.ValorClaim) ? perm.TipoClaim : perm.ValorClaim)
                                                             </span>
                                                             <span class="text-muted d-block" style="font-size: 0.75rem; line-height: 1.3;">@perm.Descripcion</span>
+                                                            @if (RolReservado(rolSeleccionado.Nombre) || RolBase(rolSeleccionado.Nombre))
+                                                            {
+                                                                <span class="badge bg-secondary-subtle text-secondary">Matriz fija</span>
+                                                            }
+                                                            else if (!PermisosDelegables.EsDelegable(perm.ValorClaim))
+                                                            {
+                                                                <span class="badge bg-secondary-subtle text-secondary">No delegable</span>
+                                                            }
+                                                            @if (perm.TieneConcesionNoAplicada)
+                                                            {
+                                                                <span class="badge bg-warning-subtle text-dark border">Concesión histórica no aplicada</span>
+                                                            }
                                                         </label>
                                                     </div>
                                                 </div>
@@ -285,14 +321,14 @@
 
                 <div class="modal-footer border-top-0 pt-3 pb-4 px-4 bg-light">
                     <button type="button" class="btn btn-light fw-semibold text-muted" @onclick="CerrarModales">Cancelar</button>
-                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisos" disabled="@procesando">
+                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisos" disabled="@(procesando || !PuedeEditarMatriz || permisosRol == null || permisosRol.Count == 0)">
                         @if (procesando)
                         {
                             <span class="spinner-border spinner-border-sm me-1"></span> <span>Guardando...</span>
                         }
                         else
                         {
-                            <span>Guardar Cambios</span>
+                            <span>@(PuedeEditarMatriz ? "Guardar cambios" : "Solo lectura")</span>
                         }
                     </button>
                 </div>
@@ -372,7 +408,7 @@
 
                     <div class="d-flex justify-content-center gap-3 mt-4">
                         <button class="btn btn-light fw-semibold text-muted px-4" @onclick="() => usuarioParaAccion = null">Cancelar</button>
-                        <button class="btn @(esModoAsignar ? "btn-success" : "btn-warning") fw-semibold shadow-sm px-4" @onclick="EjecutarAccionUsuario">Sí, Confirmar</button>
+                        <button class="btn @(esModoAsignar ? "btn-success" : "btn-warning") fw-semibold shadow-sm px-4" @onclick="EjecutarAccionUsuario" disabled="@procesando">Sí, Confirmar</button>
                     </div>
                 </div>
             </div>
@@ -398,7 +434,7 @@
 
                     <div class="d-flex justify-content-center gap-3 mt-4">
                         <button class="btn btn-light fw-semibold text-muted px-4" @onclick="() => rolAEliminar = null">Cancelar</button>
-                        <button class="btn btn-danger fw-semibold shadow-sm px-4" @onclick="EjecutarEliminarRol">Sí, Eliminar</button>
+                        <button class="btn btn-danger fw-semibold shadow-sm px-4" @onclick="EjecutarEliminarRol" disabled="@procesando">Sí, Eliminar</button>
                     </div>
                 </div>
             </div>
@@ -497,6 +533,10 @@
 </style>
 
 @code {
+    private AccesosPagina accesos = AccesosPagina.Vacio;
+    private async Task ActualizarAccesosAsync() =>
+        accesos = await AccesosPagina.ConsultarAsync(AuthStateProvider, ServicioPermisos);
+
     private List<RoleResponseDto> roles = new();
     private List<UsuarioResponseDto> todosLosUsuarios = new();
     private bool cargando = true;
@@ -522,12 +562,29 @@
     private UsuarioResponseDto? usuarioParaAccion;
 
     private List<PermissionDto>? permisosRol = null;
+    private int versionMatriz;
     private Dictionary<string, bool> estadoPermisosSeleccionados = new();
     private List<UsuarioResponseDto> usuariosFiltradosBase = new();
     private string terminoBusquedaUsuario = "";
     private bool esModoAsignar = true;
 
-    protected override async Task OnInitializedAsync() => await CargarDatos();
+    private static bool RolReservado(string? nombre) =>
+        string.Equals(nombre, "AdminSistemas", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(nombre, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+    private static bool RolBase(string? nombre) =>
+        string.Equals(nombre, "FuncionarioBase", StringComparison.OrdinalIgnoreCase);
+    private bool PuedeEditarMatriz => rolSeleccionado != null && !RolReservado(rolSeleccionado.Nombre) &&
+        !RolBase(rolSeleccionado.Nombre) && accesos.Principal(Permissions.Roles.AsignarPermisos);
+    private bool PuedeCambiarRol(RoleResponseDto rol, bool asignar) => !RolReservado(rol.Nombre) &&
+        accesos.Principal(asignar ? Permissions.Roles.Asignacion : Permissions.Roles.Desasignacion);
+    private bool UsuarioElegible(UsuarioResponseDto u) => u.Id != accesos.UsuarioId &&
+        u.Roles?.Any(RolReservado) != true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ActualizarAccesosAsync();
+        await CargarDatos();
+    }
 
     private async Task CargarDatos()
     {
@@ -542,8 +599,10 @@
                 .ThenBy(r => r.Nombre)
                 .ToList();
 
-            var resUsuarios = await UserService.ObtenerTodosLosUsuariosAsync();
-            todosLosUsuarios = resUsuarios ?? new List<UsuarioResponseDto>();
+            todosLosUsuarios = accesos.Administrar(Permissions.Usuarios.Lectura) &&
+                (accesos.Principal(Permissions.Roles.Asignacion) || accesos.Principal(Permissions.Roles.Desasignacion))
+                ? await UserService.ObtenerTodosLosUsuariosAsync() ?? new()
+                : new();
         }
         catch (Exception ex)
         {
@@ -556,10 +615,12 @@
     }
 
     // --- CREAR ROL ---
-    private void AbrirModalCrearRol() { modeloNuevoRol = new(); mostrarModalCrear = true; }
+    private void AbrirModalCrearRol() { if (!accesos.Principal(Permissions.Roles.Creacion) || procesando) return; modeloNuevoRol = new(); mostrarModalCrear = true; }
 
     private async Task EjecutarCrearRol()
     {
+        await ActualizarAccesosAsync();
+        if (!accesos.Principal(Permissions.Roles.Creacion) || procesando) return;
         procesando = true;
         var resultado = await RoleService.CrearRolAsync(modeloNuevoRol);
         if (resultado.Exitoso)
@@ -575,6 +636,7 @@
     // --- EDITAR ROL ---
     private void AbrirModalEditarRol(RoleResponseDto role)
     {
+        if (RolReservado(role.Nombre) || !accesos.Principal(Permissions.Roles.Edicion) || procesando) return;
         idRolEditar = role.Id;
         modeloEditarRol = new CreateRoleDto
         {
@@ -586,6 +648,12 @@
 
     private async Task EjecutarEditarRol()
     {
+        await ActualizarAccesosAsync();
+        var original = roles.FirstOrDefault(r => r.Id == idRolEditar);
+        if (!accesos.Principal(Permissions.Roles.Edicion) || procesando || original == null ||
+            RolReservado(original.Nombre) || RolReservado(modeloEditarRol.Nombre) ||
+            ((RolBase(original.Nombre) || RolBase(modeloEditarRol.Nombre)) &&
+                original.Nombre != modeloEditarRol.Nombre)) return;
         procesando = true;
         var resultado = await RoleService.ActualizarRolAsync(idRolEditar, modeloEditarRol);
         if (resultado.Exitoso)
@@ -599,11 +667,16 @@
     }
 
     // --- ELIMINAR ROL ---
-    private void SolicitarEliminarRol(RoleResponseDto role) { rolAEliminar = role; }
+    private void SolicitarEliminarRol(RoleResponseDto role) { if (!RolReservado(role.Nombre) && !RolBase(role.Nombre) && role.CantidadUsuarios == 0 && accesos.Principal(Permissions.Roles.Eliminacion) && !procesando) rolAEliminar = role; }
 
     private async Task EjecutarEliminarRol()
     {
-        if (rolAEliminar == null) return;
+        await ActualizarAccesosAsync();
+        if (rolAEliminar == null || procesando || RolReservado(rolAEliminar.Nombre) || RolBase(rolAEliminar.Nombre) ||
+            rolAEliminar.CantidadUsuarios != 0 || !accesos.Principal(Permissions.Roles.Eliminacion)) return;
+        procesando = true;
+        try
+        {
         var resultado = await RoleService.EliminarRolAsync(rolAEliminar.Id);
         if (resultado.Exitoso)
         {
@@ -612,17 +685,27 @@
             await CargarDatos();
         }
         else MostrarError(resultado.Mensaje ?? "No se pudo eliminar el rol.");
+        }
+        finally { procesando = false; }
     }
 
     // --- PERMISOS DE ROL ---
     private async Task AbrirModalPermisos(RoleResponseDto role)
     {
+        await ActualizarAccesosAsync();
+        if (!accesos.Administrar(Permissions.Roles.ConsultarPermisos) || procesando) return;
+        var version = ++versionMatriz;
         rolSeleccionado = role;
         mostrarModalPermisos = true;
         permisosRol = null;
 
         var res = await RoleService.ObtenerPermisosRolAsync(role.Id);
-        var listaCruda = res ?? new List<PermissionDto>();
+        if (version != versionMatriz || !mostrarModalPermisos || rolSeleccionado?.Id != role.Id) return;
+        var catalogo = Permissions.ObtenerCatalogoMaestro();
+        var listaCruda = res != null && res.Count == catalogo.Count &&
+            res.All(p => p != null && p.VersionMatriz?.Length == 64 && p.VersionMatriz == res[0].VersionMatriz && Permissions.EsValido(p.TipoClaim, p.ValorClaim)) &&
+            res.Select(p => p.ValorClaim).Distinct(StringComparer.Ordinal).Count() == catalogo.Count
+            ? res : new List<PermissionDto>();
 
         permisosRol = listaCruda
             .GroupBy(p => ObtenerClavePermiso(p))
@@ -645,7 +728,8 @@
 
     private void AlternarPermiso(string clavePermiso, object? val)
     {
-        if (val is bool isChecked)
+        if (PuedeEditarMatriz && !procesando && PermisosDelegables.EsDelegable(clavePermiso) &&
+            estadoPermisosSeleccionados.ContainsKey(clavePermiso) && val is bool isChecked)
         {
             estadoPermisosSeleccionados[clavePermiso] = isChecked;
         }
@@ -653,16 +737,20 @@
 
     private async Task GuardarPermisos()
     {
-        if (rolSeleccionado == null || permisosRol == null) return;
+        await ActualizarAccesosAsync();
+        if (!PuedeEditarMatriz || procesando || rolSeleccionado == null || permisosRol == null || permisosRol.Count == 0) return;
         procesando = true;
 
         var permisosAEnviar = permisosRol
-            .Where(p => estadoPermisosSeleccionados.TryGetValue(ObtenerClavePermiso(p), out bool activo) && activo)
+            .Where(p => PermisosDelegables.EsDelegable(p.ValorClaim) &&
+                estadoPermisosSeleccionados.TryGetValue(ObtenerClavePermiso(p), out bool activo) && activo)
+            .Select(p => new PermissionDto { TipoClaim = p.TipoClaim, ValorClaim = p.ValorClaim, EstaActivo = true })
             .ToList();
 
         var dto = new RolePermissionDto
         {
             RolId = rolSeleccionado.Id,
+            VersionMatriz = permisosRol[0].VersionMatriz,
             Permisos = permisosAEnviar
         };
 
@@ -678,14 +766,15 @@
 
     private void AbrirModalAsignar(RoleResponseDto role, bool asignando)
     {
+        if (!PuedeCambiarRol(role, asignando) || procesando) return;
         rolSeleccionado = role;
         esModoAsignar = asignando;
         terminoBusquedaUsuario = "";
 
         if (asignando)
-            usuariosFiltradosBase = todosLosUsuarios.Where(u => u.Roles == null || !u.Roles.Contains(role.Nombre)).ToList();
+            usuariosFiltradosBase = todosLosUsuarios.Where(u => UsuarioElegible(u) && (u.Roles == null || !u.Roles.Contains(role.Nombre))).ToList();
         else
-            usuariosFiltradosBase = todosLosUsuarios.Where(u => u.Roles != null && u.Roles.Contains(role.Nombre)).ToList();
+            usuariosFiltradosBase = todosLosUsuarios.Where(u => UsuarioElegible(u) && u.Roles != null && u.Roles.Contains(role.Nombre)).ToList();
 
         mostrarModalAsignar = true;
     }
@@ -698,13 +787,18 @@
 
     private void SeleccionarUsuarioParaAccion(UsuarioResponseDto user)
     {
-        usuarioParaAccion = user;
+        if (UsuarioElegible(user) && rolSeleccionado != null && PuedeCambiarRol(rolSeleccionado, esModoAsignar) && !procesando) usuarioParaAccion = user;
     }
 
     private async Task EjecutarAccionUsuario()
     {
-        if (rolSeleccionado == null || usuarioParaAccion == null) return;
+        await ActualizarAccesosAsync();
+        if (rolSeleccionado == null || usuarioParaAccion == null || procesando || !UsuarioElegible(usuarioParaAccion) ||
+            !PuedeCambiarRol(rolSeleccionado, esModoAsignar)) return;
 
+        procesando = true;
+        try
+        {
         var dto = new AssignRoleDto
         {
             UsuarioId = usuarioParaAccion.Id,
@@ -723,10 +817,13 @@
             await CargarDatos();
         }
         else MostrarError(resultado.Mensaje ?? "No se pudo realizar la asignación de rol.");
+        }
+        finally { procesando = false; }
     }
 
     private void CerrarModales()
     {
+        ++versionMatriz;
         mostrarModalCrear = false;
         mostrarModalEditar = false;
         mostrarModalPermisos = false;

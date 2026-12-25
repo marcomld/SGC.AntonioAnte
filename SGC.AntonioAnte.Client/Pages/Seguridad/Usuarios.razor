@@ -1,8 +1,10 @@
 @page "/seguridad/usuarios"
-@attribute [Authorize(Roles = "AdminSistemas,SuperAdmin")]
+@attribute [Authorize(Policy = Permissions.Usuarios.Lectura, Roles = "AdminSistemas,SuperAdmin")]
 @using System.Threading
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
+@using SGC.AntonioAnte.Shared.Constants
+@using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using SGC.AntonioAnte.Shared.DTOs.Common
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Departamentos
@@ -10,6 +12,7 @@
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles
 
 @inject AuthenticationStateProvider AuthStateProvider
+@inject PermisosCliente ServicioPermisos
 @inject IUsuarioService UsuarioService
 @inject IDepartamentoService DepartamentoService
 @inject IRoleService RoleService
@@ -24,9 +27,12 @@
             <button class="btn btn-outline-secondary d-flex align-items-center gap-2 px-3 py-2 fw-semibold shadow-sm" @onclick="CargarNominaUsuariosPaginada">
                 <i class="bi bi-arrow-clockwise"></i> Refrescar
             </button>
-            <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrear">
+            @if (PuedeRegistrarFuncionario)
+            {
+                <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrear">
                 <i class="bi bi-person-plus-fill"></i> Registrar Funcionario
             </button>
+            }
         </div>
     </div>
 
@@ -150,7 +156,7 @@
                                         {
                                             <span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Correo verificado</span>
                                         }
-                                        @if (!funcionario.TienePassword || !funcionario.EmailConfirmed)
+                                        @if ((!funcionario.TienePassword || !funcionario.EmailConfirmed) && PuedeSolicitarCorreo(funcionario))
                                         {
                                             @if (bloqueoCorreo == null)
                                             {
@@ -204,14 +210,20 @@
                                 </td>
                                 <td class="text-end pe-4 py-3">
                                     <div class="d-inline-flex gap-1">
-                                        <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalEditar(funcionario)">
+                                        @if (accesos.Administrar(Permissions.Usuarios.Edicion) && !EsProtegido(funcionario))
+                                        {
+                                            <button class="btn btn-sm btn-outline-secondary rounded-2 btn-action" title="Editar Funcionario" disabled="@EsProtegido(funcionario)" @onclick="() => AbrirModalEditar(funcionario)">
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Asignar Permisos Granulares Directos" disabled="@(EsProtegido(funcionario) || guardandoPermisos)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
+                                        }
+                                        @if (accesos.Administrar(Permissions.Usuarios.ConsultarPermisos) && !EsProtegido(funcionario))
+                                        {
+                                            <button class="btn btn-sm btn-outline-primary rounded-2 btn-action" title="Consultar permisos del funcionario" disabled="@(EsProtegido(funcionario) || guardandoPermisos)" @onclick="() => AbrirModalPermisosUsuario(funcionario)">
                                             <i class="bi bi-shield-lock"></i>
                                         </button>
-                                        <AuthorizeView Roles="SuperAdmin" Context="authRecuperacion">
-                                            <Authorized>
+                                        }
+                                        @if (accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa))
+                                        {
                                                 @if (MotivoRecuperacion(funcionario) is string motivo)
                                                 {
                                                     <span class="sgc-motivo" tabindex="0" title="@motivo" aria-label="@($"Recuperación no disponible. {motivo}")">
@@ -229,23 +241,14 @@
                                                         <i class="bi bi-key-fill me-1" aria-hidden="true"></i>Recuperar
                                                     </a>
                                                 }
-                                            </Authorized>
-                                            <NotAuthorized>
-                                                <span class="sgc-motivo" tabindex="0" title="Solo SuperAdmin puede solicitar la recuperación." aria-label="Recuperación exclusiva de SuperAdmin">
-                                                    <button type="button" disabled class="btn btn-sm btn-outline-secondary rounded-2 btn-action text-nowrap">
-                                                        <i class="bi bi-key me-1" aria-hidden="true"></i>Recuperar
-                                                    </button>
-                                                    <span class="sgc-explicacion" aria-hidden="true">Solo disponible para SuperAdmin.</span>
-                                                </span>
-                                            </NotAuthorized>
-                                        </AuthorizeView>
-                                        @if (funcionario.EstadoActivo)
+                                        }
+                                        @if (funcionario.EstadoActivo && PuedeCambiarEstado(funcionario))
                                         {
                                             <button class="btn btn-sm btn-outline-danger rounded-2 btn-action" title="Desactivar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
                                                 <i class="bi bi-person-x-fill"></i>
                                             </button>
                                         }
-                                        else
+                                        else if (!funcionario.EstadoActivo && PuedeCambiarEstado(funcionario))
                                         {
                                             <button class="btn btn-sm btn-outline-success rounded-2 btn-action" title="Habilitar Funcionario" disabled="@(EsProtegido(funcionario) || procesandoEstado)" @onclick="() => SolicitarCambioEstado(funcionario)">
                                                 <i class="bi bi-person-check-fill"></i>
@@ -398,7 +401,7 @@
                             <div class="col-12">
                                 <div class="alert alert-info small mb-0">
                                     <i class="bi bi-envelope-check me-2"></i>
-                                    El funcionario recibirá una solicitud de activación si procede. Podrá validar el correo y crear su propia contraseña desde el acceso de recuperación del sistema.
+                                    El funcionario recibirá un enlace de activación si procede. Desde ese enlace podrá confirmar su correo y establecer su propia contraseña.
                                 </div>
                             </div>
                         </div>
@@ -474,7 +477,7 @@
                                                         <input class="form-check-input m-0 fs-5 mt-1 cursor-pointer" type="checkbox"
                                                                id="user_perm_@clavePermiso"
                                                                checked="@(esHeredado || estaActivo)"
-                                                               disabled="@(esHeredado || guardandoPermisos || !esSuperAdmin)"
+                                                               disabled="@(esHeredado || guardandoPermisos || !PuedeEditarPermisosUsuario || !PermisosDelegables.EsDelegable(perm.ValorClaim))"
                                                                @onchange="@(e => AlternarPermisoUsuario(clavePermiso, e.Value))" />
                                                     </div>
                                                     <div class="flex-grow-1 w-100">
@@ -483,7 +486,11 @@
                                                                 @(string.IsNullOrWhiteSpace(perm.ValorClaim) ? perm.TipoClaim : perm.ValorClaim)
                                                             </label>
 
-                                                            @if (esHeredado)
+                                                            @if (!PermisosDelegables.EsDelegable(perm.ValorClaim))
+                                                            {
+                                                                <span class="badge bg-secondary-subtle text-secondary border">No delegable</span>
+                                                            }
+                                                            else if (esHeredado)
                                                             {
                                                                 <span class="badge bg-secondary-subtle text-secondary text-wrap text-break border rounded-2 px-2 py-1" style="font-size: 0.65rem;">
                                                                     <i class="bi bi-shield-check me-1"></i> Roles: @perm.NombreRolOrigen
@@ -496,10 +503,18 @@
                                                                 </span>
                                                             }
                                                         </div>
+                                                        @if (perm.TieneConcesionNoAplicada)
+                                                        {
+                                                            <span class="badge bg-warning-subtle text-dark border">Concesión histórica no aplicada</span>
+                                                        }
+                                                        @if (perm.EstaActivo && !perm.EsEfectivo)
+                                                        {
+                                                            <small class="text-muted d-block">Configurado; no efectivo actualmente.</small>
+                                                        }
                                                         @if (esHeredado && perm.EsDirecto)
                                                         {
                                                             <label class="small d-block my-1">
-                                                                <input type="checkbox" checked="@estaActivo" disabled="@(guardandoPermisos || !esSuperAdmin)"
+                                                                <input type="checkbox" checked="@estaActivo" disabled="@(guardandoPermisos || !PuedeEditarPermisosUsuario || !PermisosDelegables.EsDelegable(perm.ValorClaim))"
                                                                        @onchange="@(e => AlternarPermisoUsuario(clavePermiso, e.Value))" />
                                                                 Mantener también como permiso directo
                                                             </label>
@@ -518,14 +533,14 @@
                 </div>
                 <div class="modal-footer border-top-0 pt-3 pb-4 px-4 bg-light">
                     <button type="button" class="btn btn-light fw-semibold text-muted" @onclick="CerrarModalPermisos" disabled="@guardandoPermisos">Cancelar</button>
-                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisosUsuario" disabled="@(guardandoPermisos || !esSuperAdmin || permisosUsuario == null || permisosUsuario.Count == 0)">
+                    <button type="button" class="btn btn-primary px-4 shadow-sm fw-semibold" @onclick="GuardarPermisosUsuario" disabled="@(guardandoPermisos || !PuedeEditarPermisosUsuario || permisosUsuario == null || permisosUsuario.Count == 0)">
                         @if (guardandoPermisos)
                         {
                             <span class="spinner-border spinner-border-sm me-1"></span> <span>Guardando...</span>
                         }
                         else
                         {
-                            <span>@(esSuperAdmin ? "Guardar permisos" : "Solo lectura")</span>
+                            <span>@(PuedeEditarPermisosUsuario ? "Guardar permisos" : "Solo lectura")</span>
                         }
                     </button>
                 </div>
@@ -555,25 +570,25 @@
                         <DataAnnotationsValidator />
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditNombres" class="form-control" @bind-Value="modeloEdicion.Nombres" placeholder="Nombres" />
+                            <InputText id="txtEditNombres" class="form-control" @bind-Value="modeloEdicion.Nombres" placeholder="Nombres" disabled="@procesandoModalEditar" />
                             <label for="txtEditNombres">Nombres Completos</label>
                             <ValidationMessage For="@(() => modeloEdicion.Nombres)" class="text-danger small mt-1" />
                         </div>
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditApellidos" class="form-control" @bind-Value="modeloEdicion.Apellidos" placeholder="Apellidos" />
+                            <InputText id="txtEditApellidos" class="form-control" @bind-Value="modeloEdicion.Apellidos" placeholder="Apellidos" disabled="@procesandoModalEditar" />
                             <label for="txtEditApellidos">Apellidos Completos</label>
                             <ValidationMessage For="@(() => modeloEdicion.Apellidos)" class="text-danger small mt-1" />
                         </div>
 
                         <div class="form-floating mb-3">
-                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!esSuperAdmin || procesandoModalEditar)" />
+                            <InputText id="txtEditEmail" class="form-control" @bind-Value="modeloEdicion.Email" placeholder="Email" disabled="@(!accesos.Principal(Permissions.Usuarios.CambiarCorreo) || procesandoModalEditar)" />
                             <label for="txtEditEmail">Correo Institucional</label>
                             <ValidationMessage For="@(() => modeloEdicion.Email)" class="text-danger small mt-1" />
                         </div>
 
                         <div class="form-floating mb-4">
-                            <InputSelect id="ddlEditDepartamento" class="form-select" @bind-Value="modeloEdicion.DepartamentoId">
+                            <InputSelect id="ddlEditDepartamento" class="form-select" @bind-Value="modeloEdicion.DepartamentoId" disabled="@(!accesos.Administrar(Permissions.Usuarios.CambiarDepartamento) || procesandoModalEditar)">
                                 <option value="">-- Seleccionar --</option>
                                 @if (listaDepartamentos != null)
                                 {
@@ -667,7 +682,7 @@
                     }
                     else
                     {
-                        <p class="small mb-0">El funcionario debe abrir <strong>Activar cuenta / recuperar contraseña</strong> desde el inicio de sesión y usar el código más reciente para establecer su primera contraseña.</p>
+                        <p class="small mb-0">El funcionario deberá abrir el enlace recibido en su correo institucional para establecer su primera contraseña. Si el enlace ha expirado, puede solicitar uno nuevo.</p>
                     }
                     @if (!string.IsNullOrEmpty(mensajeEnvio))
                     {
@@ -681,7 +696,7 @@
                     @if (!solicitudAceptada)
                     {
                         <button type="button" class="btn btn-primary" disabled="@enviandoCorreo" @onclick="EnviarCodigo">
-                            @(enviandoCorreo ? "Enviando…" : "Enviar código")
+                            @(enviandoCorreo ? "Enviando…" : (persona.TienePassword ? "Enviar código" : "Enviar enlace"))
                         </button>
                     }
                 </div>
@@ -803,6 +818,10 @@
 </style>
 
 @code {
+    private AccesosPagina accesos = AccesosPagina.Vacio;
+    private async Task ActualizarAccesosAsync() =>
+        accesos = await AccesosPagina.ConsultarAsync(AuthStateProvider, ServicioPermisos);
+
     private ResultadoPaginadoDto<UsuarioResponseDto>? resultadoPaginado = null;
     private bool cargando = true;
 
@@ -831,7 +850,7 @@
             .OrderBy(r => r.Nombre);
 
     private bool PuedeRegistrarFuncionario =>
-        (esSuperAdmin || esAdminSistemas) && RolesDisponiblesCreacion.Any();
+        accesos.Administrar(Permissions.Usuarios.Creacion) && RolesDisponiblesCreacion.Any();
 
     private string toastMensaje = string.Empty;
     private bool toastEsExito = true;
@@ -844,6 +863,15 @@
     private ElementReference cerrarEnvio;
     private bool procesandoEstado;
     private bool esSuperAdmin;
+    private bool PuedeEditarPermisosUsuario => usuarioSeleccionado != null &&
+        !EsProtegido(usuarioSeleccionado) && usuarioSeleccionado.Id != accesos.UsuarioId &&
+        accesos.Principal(Permissions.Usuarios.AsignarPermisos);
+    private bool PuedeCambiarEstado(UsuarioResponseDto u) => !EsProtegido(u) &&
+        u.Id != accesos.UsuarioId && accesos.Administrar(u.EstadoActivo
+            ? Permissions.Usuarios.Desactivacion : Permissions.Usuarios.Activacion);
+    private bool PuedeSolicitarCorreo(UsuarioResponseDto u) => accesos.Administrar(u.TienePassword
+        ? Permissions.Usuarios.SolicitarVerificacion : Permissions.Usuarios.ReenviarActivacion);
+
     private bool mostrarModalCrear = false;
     private bool procesandoModalCrear = false;
     private string modalCrearErrorMensaje = string.Empty;
@@ -864,11 +892,10 @@
 
     protected override async Task OnInitializedAsync()
     {
-        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
-        var usuario = authState.User;
-        esSuperAdmin = usuario.IsInRole("SuperAdmin");
-        esAdminSistemas = usuario.IsInRole("AdminSistemas");
-        listaDepartamentos = await DepartamentoService.ObtenerTodosAsync();
+        await ActualizarAccesosAsync();
+        esSuperAdmin = accesos.EsSuperAdmin;
+        esAdminSistemas = accesos.EsAdminSistemas;
+        listaDepartamentos = await DepartamentoService.ObtenerTodosAsync(estadoActivo: null);
         listaRoles = await RoleService.ObtenerTodosLosRolesAsync();
         await CargarNominaUsuariosPaginada();
     }
@@ -945,6 +972,7 @@
 
     private void AbrirModalCrear()
     {
+        if (!PuedeRegistrarFuncionario) return;
         modeloCreacion = new CreateUsuarioDto();
         modalCrearErrorMensaje = string.Empty;
 
@@ -967,6 +995,9 @@
     private async Task GuardarNuevoFuncionario()
     {
         if (procesandoModalCrear) return;
+        await ActualizarAccesosAsync();
+        esSuperAdmin = accesos.EsSuperAdmin;
+        esAdminSistemas = accesos.EsAdminSistemas;
 
         if (!PuedeRegistrarFuncionario || !RolesDisponiblesCreacion.Any(r =>
             string.Equals(r.Nombre, modeloCreacion.RolAsignado, StringComparison.OrdinalIgnoreCase)))
@@ -1009,6 +1040,8 @@
     private async Task AbrirModalPermisosUsuario(UsuarioResponseDto usuario)
     {
         if (guardandoPermisos || EsProtegido(usuario)) return;
+        await ActualizarAccesosAsync();
+        if (!accesos.Administrar(Permissions.Usuarios.ConsultarPermisos)) return;
         var version = ++versionMatriz;
         usuarioSeleccionado = usuario;
         mostrarModalPermisos = true;
@@ -1020,7 +1053,7 @@
             if (version != versionMatriz) return;
             var catalogo = SGC.AntonioAnte.Shared.Constants.Permissions.ObtenerCatalogoMaestro();
             if (res == null || res.Count != catalogo.Count ||
-                res.Any(p => p == null || !SGC.AntonioAnte.Shared.Constants.Permissions.EsValido(p.TipoClaim, p.ValorClaim)
+                res.Any(p => p == null || p.VersionMatriz?.Length != 64 || p.VersionMatriz != res[0].VersionMatriz || !SGC.AntonioAnte.Shared.Constants.Permissions.EsValido(p.TipoClaim, p.ValorClaim)
                     || p.EstaActivo != (p.EsDirecto || p.EsHeredadoDeRol)) ||
                 res.Select(p => p.ValorClaim).Distinct(StringComparer.Ordinal).Count() != catalogo.Count)
             {
@@ -1044,7 +1077,8 @@
 
     private void AlternarPermisoUsuario(string clavePermiso, object? val)
     {
-        if (val is bool isChecked)
+        if (PuedeEditarPermisosUsuario && !guardandoPermisos && PermisosDelegables.EsDelegable(clavePermiso) &&
+            estadoPermisosSeleccionados.ContainsKey(clavePermiso) && val is bool isChecked)
         {
             estadoPermisosSeleccionados[clavePermiso] = isChecked;
         }
@@ -1052,13 +1086,16 @@
 
     private async Task GuardarPermisosUsuario()
     {
-        if (!esSuperAdmin || guardandoPermisos || usuarioSeleccionado == null ||
+        await ActualizarAccesosAsync();
+        if (!PuedeEditarPermisosUsuario || guardandoPermisos || usuarioSeleccionado == null ||
             permisosUsuario == null || permisosUsuario.Count == 0) return;
 
-        var dto = new RolePermissionDto
+        var dto = new PermisosDirectosDto
         {
-            RolId = usuarioSeleccionado.Id, // Contrato existente del endpoint de usuario.
-            Permisos = permisosUsuario.Where(p => estadoPermisosSeleccionados[p.ValorClaim])
+            UsuarioId = usuarioSeleccionado.Id,
+            VersionMatriz = permisosUsuario[0].VersionMatriz,
+            Permisos = permisosUsuario.Where(p => PermisosDelegables.EsDelegable(p.ValorClaim) &&
+                estadoPermisosSeleccionados[p.ValorClaim])
                 .Select(p => new PermissionDto { TipoClaim = p.TipoClaim, ValorClaim = p.ValorClaim, EstaActivo = true })
                 .ToList()
         };
@@ -1086,12 +1123,13 @@
     // --- MÉTODOS CAMBIO DE ESTADO ---
     private void SolicitarCambioEstado(UsuarioResponseDto funcionario)
     {
-        usuarioAEstadoCambiar = funcionario;
+        if (PuedeCambiarEstado(funcionario) && !procesandoEstado) usuarioAEstadoCambiar = funcionario;
     }
 
     private async Task ConfirmarCambioEstado()
     {
-        if (usuarioAEstadoCambiar == null || procesandoEstado) return;
+        await ActualizarAccesosAsync();
+        if (usuarioAEstadoCambiar == null || procesandoEstado || !PuedeCambiarEstado(usuarioAEstadoCambiar)) return;
 
         var user = usuarioAEstadoCambiar;
         usuarioAEstadoCambiar = null;
@@ -1119,7 +1157,7 @@
     private static string? MotivoCorreo(UsuarioResponseDto u)
     {
         if (!u.EstadoActivo) return "Cuenta inactiva";
-        if (EsProtegido(u)) return "Verificación desde el perfil";
+        if (EsProtegido(u)) return u.TienePassword ? "Verificación desde el perfil" : "Activación desde el inicio de sesión";
         if (string.IsNullOrWhiteSpace(u.Email)) return "Falta el correo";
         return null;
     }
@@ -1135,7 +1173,7 @@
 
     private void AbrirSolicitud(UsuarioResponseDto u)
     {
-        if (enviandoCorreo || MotivoCorreo(u) != null || (u.EmailConfirmed && u.TienePassword)) return;
+        if (!PuedeSolicitarCorreo(u) || enviandoCorreo || MotivoCorreo(u) != null || (u.EmailConfirmed && u.TienePassword)) return;
         destinatario = u;
         mensajeEnvio = string.Empty;
         solicitudAceptada = false;
@@ -1161,8 +1199,9 @@
 
     private async Task EnviarCodigo()
     {
+        await ActualizarAccesosAsync();
         var u = destinatario;
-        if (u == null || enviandoCorreo || solicitudAceptada || MotivoCorreo(u) != null) return;
+        if (u == null || !PuedeSolicitarCorreo(u) || enviandoCorreo || solicitudAceptada || MotivoCorreo(u) != null) return;
         enviandoCorreo = true;
         mensajeEnvio = string.Empty;
         try
@@ -1184,6 +1223,7 @@
     // --- MÉTODOS EDICIÓN FUNCIONARIO ---
     private void AbrirModalEditar(UsuarioResponseDto funcionario)
     {
+        if (EsProtegido(funcionario) || !accesos.Administrar(Permissions.Usuarios.Edicion)) return;
         modalEditarErrorMensaje = string.Empty;
         usuarioEditando = funcionario;
         modeloEdicion = new UpdateUsuarioDto
@@ -1205,7 +1245,17 @@
 
     private async Task GuardarEdicion()
     {
-        if (usuarioEditando == null || procesandoModalEditar) return;
+        await ActualizarAccesosAsync();
+        if (usuarioEditando == null || procesandoModalEditar || EsProtegido(usuarioEditando) ||
+            !accesos.Administrar(Permissions.Usuarios.Edicion)) return;
+        if ((!accesos.Principal(Permissions.Usuarios.CambiarCorreo) &&
+             modeloEdicion.Email != usuarioEditando.Email) ||
+            (!accesos.Administrar(Permissions.Usuarios.CambiarDepartamento) &&
+             modeloEdicion.DepartamentoId != usuarioEditando.DepartamentoId))
+        {
+            modalEditarErrorMensaje = "No tiene permiso para modificar alguno de los campos.";
+            return;
+        }
 
         procesandoModalEditar = true;
         modalEditarErrorMensaje = string.Empty;

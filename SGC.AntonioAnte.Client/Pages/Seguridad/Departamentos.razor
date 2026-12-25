@@ -1,11 +1,16 @@
-﻿@page "/seguridad/departamentos"
-@attribute [Authorize(Roles = "AdminSistemas,SuperAdmin")]
+@page "/seguridad/departamentos"
+@attribute [Authorize(Policy = Permissions.Departamentos.Lectura)]
 @using SGC.AntonioAnte.Shared.DTOs.Common
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Departamentos
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using SGC.AntonioAnte.Shared.Constants
+@using SGC.AntonioAnte.Client.Infrastructure.Security.Authorization
 @using System.Threading
 @implements IDisposable
+@inject AuthenticationStateProvider AuthStateProvider
+@inject PermisosCliente ServicioPermisos
 @inject IDepartamentoService DepartamentoService
 
 <div class="container-fluid py-4 animate-fade-in">
@@ -14,9 +19,12 @@
             <h1 class="h2 fw-bold text-dark mb-1"><i class="bi bi-building-fill me-2 text-primary"></i>Departamentos Municipales</h1>
             <p class="text-muted small mb-0">Catálogo paramétrico de direcciones y jefaturas del GAD Municipal de Antonio Ante.</p>
         </div>
-        <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrear">
+        @if (accesos.Administrar(Permissions.Departamentos.Creacion))
+        {
+            <button class="btn btn-primary d-flex align-items-center gap-2 px-4 shadow-hover py-2 fw-semibold" @onclick="AbrirModalCrear" disabled="@procesando">
             <i class="bi bi-building-add"></i> Nuevo Departamento
         </button>
+        }
     </div>
 
     @if (!string.IsNullOrEmpty(toastMensaje))
@@ -42,7 +50,7 @@
                     <div class="position-relative">
                         <input type="text"
                                class="form-control ps-5 py-2"
-                               placeholder="Buscar por nombre o descripción..."
+                               placeholder="Buscar por nombre o descripción..." maxlength="100"
                                value="@busquedaRapida"
                                @oninput="OnInputBusqueda" />
                         <i class="bi bi-search position-absolute start-0 top-50 translate-middle-y ms-3 text-muted"></i>
@@ -89,7 +97,16 @@
                             </td>
                         </tr>
                     }
-                    else if (resultadoPaginado == null || !resultadoPaginado.Items.Any())
+                    else if (resultadoPaginado == null)
+                    {
+                        <tr>
+                            <td colspan="4" class="text-center py-5 text-muted">
+                                <p>No se pudieron consultar los departamentos.</p>
+                                <button class="btn btn-sm btn-outline-primary" @onclick="CargarData">Reintentar</button>
+                            </td>
+                        </tr>
+                    }
+                    else if (!resultadoPaginado.Items.Any())
                     {
                         <tr>
                             <td colspan="4" class="text-center py-5 text-muted">
@@ -114,19 +131,29 @@
                                     {
                                         <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-2.5 py-1">Inactivo</span>
                                     }
+                                    @if (dep.TieneFuncionariosActivos)
+                                    {
+                                        <small class="d-block mt-1 @(dep.EstadoActivo ? "text-muted" : "text-danger")">Con funcionarios activos</small>
+                                    }
                                 </td>
                                 <td class="text-end pe-4 py-3">
                                     <div class="d-inline-flex gap-1">
-                                        <button class="btn btn-sm btn-outline-secondary rounded-2" title="Editar" @onclick="() => AbrirModalEditar(dep)">
+                                        @if (accesos.Administrar(Permissions.Departamentos.Edicion))
+                                        {
+                                            <button class="btn btn-sm btn-outline-secondary rounded-2" title="Editar" @onclick="() => AbrirModalEditar(dep)" disabled="@(procesando || string.IsNullOrWhiteSpace(dep.Version))">
                                             <i class="bi bi-pencil-square"></i>
                                         </button>
-                                        <button class="btn btn-sm @(dep.EstadoActivo ? "btn-outline-warning" : "btn-outline-success") rounded-2"
-                                                title="@(dep.EstadoActivo ? "Desactivar" : "Activar")" @onclick="() => SolicitarCambioEstado(dep)">
+                                        }
+                                        @if (PuedeCambiarEstado(dep))
+                                        {
+                                            <button class="btn btn-sm @(dep.EstadoActivo ? "btn-outline-warning" : "btn-outline-success") rounded-2"
+                                                title="@(dep.EstadoActivo && dep.TieneFuncionariosActivos ? "Traslade primero a sus funcionarios activos" : dep.EstadoActivo ? "Desactivar" : "Activar")"
+                                                disabled="@(procesando || string.IsNullOrWhiteSpace(dep.Version) || (dep.EstadoActivo && dep.TieneFuncionariosActivos))"
+                                                @onclick="() => SolicitarCambioEstado(dep)">
                                             <i class="bi @(dep.EstadoActivo ? "bi-toggle-on" : "bi-toggle-off")"></i>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-danger rounded-2" title="Eliminar Permanentemente" @onclick="() => SolicitarEliminar(dep)">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
+                                        }
+                                        
                                     </div>
                                 </td>
                             </tr>
@@ -136,7 +163,7 @@
             </table>
         </div>
 
-        @if (resultadoPaginado != null && resultadoPaginado.TotalRegistros > 0)
+        @if (!cargando && resultadoPaginado != null && resultadoPaginado.TotalRegistros > 0)
         {
             <div class="card-footer bg-white border-top py-3 px-4 d-flex flex-column flex-md-row justify-content-between align-items-center gap-3">
                 <div class="small text-muted">
@@ -193,7 +220,7 @@
                         <i class="bi @(depEditandoId.HasValue ? "bi-pencil-square" : "bi-building-add") me-2 text-primary"></i>
                         @(depEditandoId.HasValue ? "Editar Departamento" : "Nuevo Departamento")
                     </h5>
-                    <button type="button" class="btn-close" @onclick="CerrarModalForm"></button>
+                    <button type="button" class="btn-close" @onclick="CerrarModalForm" disabled="@procesando"></button>
                 </div>
                 <div class="modal-body p-4">
                     @if (!string.IsNullOrEmpty(modalErrorMensaje))
@@ -266,36 +293,14 @@
                     </p>
 
                     <div class="d-flex justify-content-center gap-3 mt-4">
-                        <button class="btn btn-light fw-semibold text-muted px-4" @onclick="() => depAEstadoCambiar = null">Cancelar</button>
-                        <button class="btn @(depAEstadoCambiar.EstadoActivo ? "btn-warning" : "btn-success") fw-semibold shadow-sm px-4" @onclick="ConfirmarCambioEstado">
+                        <button class="btn btn-light fw-semibold text-muted px-4" @onclick="CancelarCambioEstado" disabled="@procesando">Cancelar</button>
+                        <button class="btn @(depAEstadoCambiar.EstadoActivo ? "btn-warning" : "btn-success") fw-semibold shadow-sm px-4" @onclick="ConfirmarCambioEstado" disabled="@procesando">
+                            @if (procesando)
+                            {
+                                <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                            }
                             Sí, @(depAEstadoCambiar.EstadoActivo ? "Desactivar" : "Activar")
                         </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-}
-
-@if (depAEliminar != null)
-{
-    <div class="modal fade show d-block backdrop-blur" tabindex="-1" style="z-index: 1085;">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content shadow-lg rounded-4 border-0">
-                <div class="modal-body text-center p-4">
-                    <div class="mb-3">
-                        <div class="rounded-circle bg-danger-subtle text-danger d-inline-flex align-items-center justify-content-center" style="width: 60px; height: 60px;">
-                            <i class="bi bi-trash-fill fs-2"></i>
-                        </div>
-                    </div>
-                    <h5 class="fw-bold text-dark mb-1">¿Eliminar Departamento?</h5>
-                    <p class="text-muted small mb-0">
-                        Se eliminará permanentemente <strong>@depAEliminar.Nombre</strong>. Los usuarios asignados pasarán a tener departamento no especificado (SetNull).
-                    </p>
-
-                    <div class="d-flex justify-content-center gap-3 mt-4">
-                        <button class="btn btn-light fw-semibold text-muted px-4" @onclick="() => depAEliminar = null">Cancelar</button>
-                        <button class="btn btn-danger fw-semibold shadow-sm px-4" @onclick="ConfirmarEliminacion">Sí, Eliminar</button>
                     </div>
                 </div>
             </div>
@@ -371,73 +376,87 @@
 </style>
 
 @code {
+    private AccesosPagina accesos = AccesosPagina.Vacio;
+    private async Task ActualizarAccesosAsync() =>
+        accesos = await AccesosPagina.ConsultarAsync(AuthStateProvider, ServicioPermisos);
+
     private ResultadoPaginadoDto<DepartamentoDto>? resultadoPaginado;
     private bool cargando = true;
-
-    // Filtros
+    private bool disposed;
+    private long versionCarga;
     private string busquedaRapida = string.Empty;
     private string filtroEstadoStr = string.Empty;
-
-    // Timer Debounce
-    private System.Timers.Timer? debounceTimer;
-
-    // Paginación
+    private CancellationTokenSource? busquedaCts;
     private int paginaActual = 1;
     private int registrosPorPagina = 10;
 
-    // Modales y Formulario
-    private bool mostrarModalForm = false;
-    private Guid? depEditandoId = null;
+    private bool mostrarModalForm;
+    private Guid? depEditandoId;
     private CreateDepartamentoDto modelo = new();
     private string modalErrorMensaje = string.Empty;
-    private bool procesando = false;
-
-    private DepartamentoDto? depAEstadoCambiar = null;
-    private DepartamentoDto? depAEliminar = null;
-
-    // Toast
+    private bool procesando;
+    private DepartamentoDto? depAEstadoCambiar;
     private string toastMensaje = string.Empty;
     private bool toastEsExito = true;
     private CancellationTokenSource? toastCts;
 
-    protected override async Task OnInitializedAsync() => await CargarData();
+    private bool PuedeCambiarEstado(DepartamentoDto dep) =>
+        accesos.Administrar(dep.EstadoActivo
+            ? Permissions.Departamentos.Desactivacion
+            : Permissions.Departamentos.Activacion);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ActualizarAccesosAsync();
+        if (!disposed) await CargarData();
+    }
+
+    private void CancelarBusqueda()
+    {
+        busquedaCts?.Cancel();
+        busquedaCts?.Dispose();
+        busquedaCts = null;
+    }
 
     private async Task CargarData()
     {
+        if (disposed) return;
+        CancelarBusqueda();
+        var carga = ++versionCarga;
         cargando = true;
+        var texto = busquedaRapida;
+        bool? estado = bool.TryParse(filtroEstadoStr, out var valor) ? valor : null;
+        var pagina = paginaActual;
+        var cantidad = registrosPorPagina;
+        var resultado = await DepartamentoService.ObtenerPaginadoAsync(texto, estado, pagina, cantidad);
+        if (disposed || carga != versionCarga) return;
 
-        bool? estadoActivo = string.IsNullOrEmpty(filtroEstadoStr)
-            ? null
-            : bool.Parse(filtroEstadoStr);
+        if (resultado != null && pagina > Math.Max(1, resultado.TotalPaginas))
+        {
+            paginaActual = Math.Max(1, resultado.TotalPaginas);
+            resultado = await DepartamentoService.ObtenerPaginadoAsync(texto, estado, paginaActual, cantidad);
+            if (disposed || carga != versionCarga) return;
+        }
 
-        resultadoPaginado = await DepartamentoService.ObtenerPaginadoAsync(
-            busquedaRapida,
-            estadoActivo,
-            paginaActual,
-            registrosPorPagina);
-
+        resultadoPaginado = resultado;
         cargando = false;
     }
 
-    private void OnInputBusqueda(ChangeEventArgs e)
+    private async Task OnInputBusqueda(ChangeEventArgs e)
     {
         busquedaRapida = e.Value?.ToString() ?? string.Empty;
-
-        debounceTimer?.Stop();
-        debounceTimer?.Dispose();
-
-        debounceTimer = new System.Timers.Timer(350);
-        debounceTimer.Elapsed += async (s, ev) =>
+        paginaActual = 1;
+        ++versionCarga;
+        cargando = true;
+        CancelarBusqueda();
+        busquedaCts = new CancellationTokenSource();
+        var token = busquedaCts.Token;
+        try
         {
-            debounceTimer?.Stop();
-            await InvokeAsync(async () =>
-            {
-                paginaActual = 1;
-                await CargarData();
-                StateHasChanged();
-            });
-        };
-        debounceTimer.Start();
+            await Task.Delay(350, token);
+            if (!disposed && !token.IsCancellationRequested) await CargarData();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private async Task OnCambiarFiltroEstado(ChangeEventArgs e)
@@ -457,14 +476,15 @@
 
     private async Task IrAPagina(int nuevaPagina)
     {
-        if (nuevaPagina < 1 || (resultadoPaginado != null && nuevaPagina > resultadoPaginado.TotalPaginas)) return;
+        if (cargando || nuevaPagina < 1 || resultadoPaginado == null ||
+            nuevaPagina > resultadoPaginado.TotalPaginas || nuevaPagina == paginaActual) return;
         paginaActual = nuevaPagina;
         await CargarData();
     }
 
     private async Task OnCambiarRegistrosPorPagina(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int nuevoTam))
+        if (int.TryParse(e.Value?.ToString(), out int nuevoTam) && nuevoTam is 5 or 10 or 15 or 25)
         {
             registrosPorPagina = nuevoTam;
             paginaActual = 1;
@@ -474,6 +494,7 @@
 
     private void AbrirModalCrear()
     {
+        if (procesando || !accesos.Administrar(Permissions.Departamentos.Creacion)) return;
         depEditandoId = null;
         modelo = new CreateDepartamentoDto();
         modalErrorMensaje = string.Empty;
@@ -482,107 +503,143 @@
 
     private void AbrirModalEditar(DepartamentoDto dep)
     {
+        if (procesando || !accesos.Administrar(Permissions.Departamentos.Edicion) ||
+            string.IsNullOrWhiteSpace(dep.Version)) return;
         depEditandoId = dep.Id;
-        modelo = new CreateDepartamentoDto { Nombre = dep.Nombre, Descripcion = dep.Descripcion };
+        modelo = new CreateDepartamentoDto
+        {
+            Nombre = dep.Nombre, Descripcion = dep.Descripcion, Version = dep.Version
+        };
         modalErrorMensaje = string.Empty;
         mostrarModalForm = true;
     }
 
-    private void CerrarModalForm() => mostrarModalForm = false;
+    private void CerrarModalForm()
+    {
+        if (!procesando) mostrarModalForm = false;
+    }
 
     private async Task Guardar()
     {
+        if (procesando || disposed || !mostrarModalForm) return;
         procesando = true;
         modalErrorMensaje = string.Empty;
-
+        var id = depEditandoId;
+        var dto = modelo;
         try
         {
-            var res = depEditandoId.HasValue
-                ? await DepartamentoService.ActualizarAsync(depEditandoId.Value, modelo)
-                : await DepartamentoService.CrearAsync(modelo);
-
+            await ActualizarAccesosAsync();
+            if (disposed) return;
+            if (!accesos.Administrar(id.HasValue
+                ? Permissions.Departamentos.Edicion : Permissions.Departamentos.Creacion))
+            {
+                modalErrorMensaje = "No tiene autorización para realizar esta operación.";
+                return;
+            }
+            var res = id.HasValue
+                ? await DepartamentoService.ActualizarAsync(id.Value, dto)
+                : await DepartamentoService.CrearAsync(dto);
+            if (disposed) return;
             if (res.Exitoso)
             {
-                CerrarModalForm();
+                mostrarModalForm = false;
                 await CargarData();
-                await MostrarToast(res.Mensaje ?? "Departamento guardado con éxito.");
+                await MostrarToast(res.Mensaje ?? "Departamento guardado correctamente.");
             }
             else
             {
                 modalErrorMensaje = string.IsNullOrWhiteSpace(res.Mensaje)
-                    ? "No se pudo guardar el departamento."
-                    : res.Mensaje;
+                    ? "No se pudo guardar el departamento." : res.Mensaje;
+                // Conservar el formulario; la lista se actualiza para permitir reabrir
+                // un registro con la revisión actual cuando existe un conflicto.
+                await CargarData();
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            modalErrorMensaje = $"Error al procesar la solicitud: {ex.Message}";
+            if (!disposed) modalErrorMensaje = "No se pudo confirmar la operación. Actualice la lista antes de reintentar.";
         }
-        finally
-        {
-            procesando = false;
-        }
+        finally { procesando = false; }
     }
 
-    private void SolicitarCambioEstado(DepartamentoDto dep) => depAEstadoCambiar = dep;
+    private void SolicitarCambioEstado(DepartamentoDto dep)
+    {
+        if (!procesando && PuedeCambiarEstado(dep) && !string.IsNullOrWhiteSpace(dep.Version) &&
+            !(dep.EstadoActivo && dep.TieneFuncionariosActivos)) depAEstadoCambiar = dep;
+    }
+
+    private void CancelarCambioEstado()
+    {
+        if (!procesando) depAEstadoCambiar = null;
+    }
 
     private async Task ConfirmarCambioEstado()
     {
-        if (depAEstadoCambiar == null) return;
+        if (depAEstadoCambiar == null || procesando || disposed) return;
         var dep = depAEstadoCambiar;
-        depAEstadoCambiar = null;
+        procesando = true;
+        try
+        {
+            await ActualizarAccesosAsync();
+            if (disposed) return;
+            if (!PuedeCambiarEstado(dep))
+            {
+                depAEstadoCambiar = null;
+                await MostrarToast("No tiene autorización para cambiar el estado.", false);
+                return;
+            }
 
-        var res = await DepartamentoService.CambiarEstadoAsync(dep.Id);
-        if (res.Exitoso)
-        {
+            var res = await DepartamentoService.CambiarEstadoAsync(dep.Id, !dep.EstadoActivo, dep.Version);
+            if (disposed) return;
+            depAEstadoCambiar = null;
             await CargarData();
-            await MostrarToast($"Estado de '{dep.Nombre}' actualizado correctamente.");
+            await MostrarToast(res.Mensaje ?? "No se pudo confirmar la operación.", res.Exitoso);
         }
-        else
+        catch (Exception)
         {
-            await MostrarToast(res.Mensaje ?? "No se pudo cambiar el estado.", false);
+            if (!disposed)
+            {
+                depAEstadoCambiar = null;
+                await MostrarToast("No se pudo confirmar la operación. Actualice la lista antes de reintentar.", false);
+            }
         }
+        finally { procesando = false; }
     }
 
-    private void SolicitarEliminar(DepartamentoDto dep) => depAEliminar = dep;
-
-    private async Task ConfirmarEliminacion()
+    private Task MostrarToast(string msg, bool esExito = true)
     {
-        if (depAEliminar == null) return;
-        var dep = depAEliminar;
-        depAEliminar = null;
-
-        var res = await DepartamentoService.EliminarAsync(dep.Id);
-        if (res.Exitoso)
-        {
-            await CargarData();
-            await MostrarToast($"Departamento '{dep.Nombre}' eliminado permanentemente.");
-        }
-        else
-        {
-            await MostrarToast(res.Mensaje ?? "No se pudo eliminar el departamento.", false);
-        }
-    }
-
-    private async Task MostrarToast(string msg, bool esExito = true)
-    {
+        if (disposed) return Task.CompletedTask;
         toastCts?.Cancel();
+        toastCts?.Dispose();
         toastCts = new CancellationTokenSource();
         toastMensaje = msg;
         toastEsExito = esExito;
-        StateHasChanged();
+        _ = OcultarToastAsync(toastCts.Token);
+        return Task.CompletedTask;
+    }
+
+    private async Task OcultarToastAsync(CancellationToken token)
+    {
         try
         {
-            await Task.Delay(4000, toastCts.Token);
-            toastMensaje = string.Empty;
-            StateHasChanged();
+            await Task.Delay(4000, token);
+            if (!disposed && !token.IsCancellationRequested)
+                await InvokeAsync(() =>
+                {
+                    if (disposed || token.IsCancellationRequested) return;
+                    toastMensaje = string.Empty;
+                    StateHasChanged();
+                });
         }
-        catch (TaskCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     public void Dispose()
     {
-        debounceTimer?.Stop();
-        debounceTimer?.Dispose();
+        disposed = true;
+        ++versionCarga;
+        CancelarBusqueda();
+        toastCts?.Cancel();
+        toastCts?.Dispose();
     }
 }

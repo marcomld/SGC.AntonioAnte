@@ -15,7 +15,10 @@ using SGC.AntonioAnte.Shared.DTOs.Common;
 using SGC.AntonioAnte.API.Infrastructure.BackgroundServices;
 using SGC.AntonioAnte.API.Infrastructure.Security.Authorization;
 
-var builder = WebApplication.CreateBuilder(args);
+var (argumentosHost, modoInicializacion) =
+    SeguridadInicializacionCli.SepararArgumentos(args);
+
+var builder = WebApplication.CreateBuilder(argumentosHost);
 
 const string CorsPolicyName = "SGCClient";
 
@@ -198,6 +201,24 @@ var app = builder.Build();
 // 10. MANEJO GLOBAL DE EXCEPCIONES
 // =====================================================
 
+
+// Modo de mantenimiento local explícito: no inicia el servidor HTTP.
+if (modoInicializacion != null)
+{
+    try
+    {
+        Environment.ExitCode =
+            await SeguridadInicializacionCli.EjecutarAsync(
+                app, modoInicializacion);
+    }
+    finally
+    {
+        await app.DisposeAsync();
+    }
+
+    return;
+}
+
 app.UseExceptionHandler();
 
 // =====================================================
@@ -209,31 +230,30 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 
-    // Inicialización de datos de desarrollo (Seeders)
-    using var scope = app.Services.CreateScope();
-
-    var services = scope.ServiceProvider;
-    var logger = services.GetRequiredService<ILogger<Program>>();
-
-    try
+    if (app.Configuration.GetValue<bool>(
+            "DatosDemostracion:Habilitar", false))
     {
-        var context = services
-            .GetRequiredService<ApplicationDbContext>();
+        using var scope = app.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var logger = services.GetRequiredService<ILogger<Program>>();
 
-        // Módulo 3: Catastro y datos geoespaciales
-        await CatastroSeeder.SeedAsync(context, logger);
+        try
+        {
+            var context = services
+                .GetRequiredService<ApplicationDbContext>();
 
-        // Módulo 4: Parámetros económicos de avalúos
-        await AvaluosSeeder.SeedAsync(context);
+            await CatastroSeeder.SeedAsync(context, logger);
+            await AvaluosSeeder.SeedAsync(context);
 
-        logger.LogInformation(
-            "Semillas de Catastro y Avalúos ejecutadas correctamente.");
-    }
-    catch (Exception ex)
-    {
-        logger.LogError(
-            ex,
-            "Error crítico durante la inicialización de los Seeders.");
+            logger.LogInformation(
+                "Carga de demostración de Catastro y Avalúos completada.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                "No se pudo completar la carga de demostración ({Tipo}).",
+                ex.GetType().Name);
+        }
     }
 }
 else

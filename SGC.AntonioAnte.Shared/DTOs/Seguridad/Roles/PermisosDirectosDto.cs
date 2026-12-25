@@ -7,6 +7,9 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Roles;
 
 public class PermisosDirectosDto
 {
+    [JsonRequired, Required(ErrorMessage = "Actualice la matriz antes de guardar."), StringLength(64, MinimumLength = 64)]
+    public string VersionMatriz { get; set; } = string.Empty;
+
     [JsonRequired]
     public Guid UsuarioId { get; set; }
 

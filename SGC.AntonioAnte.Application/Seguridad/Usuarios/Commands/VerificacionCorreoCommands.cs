@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Constants;
 using System;
 using System.Net;
 using System.Security.Cryptography;
@@ -86,6 +87,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 if (request.DestinoId.HasValue)
                 {
                     var actor = await AdministracionFuncionarioPolicy.ExigirActorAsync(db, manager, _actual, token);
+                    await AdministracionFuncionarioPolicy.ExigirPermisosAsync(manager, actor, Permissions.Usuarios.SolicitarVerificacion);
                     u = await manager.FindByIdAsync(destinoId.ToString())
                         ?? throw new AuthException("USUARIO_NO_DISPONIBLE", "Funcionario no encontrado.", 404);
                     if (actor.Id == u.Id || await manager.IsInRoleAsync(u, "SuperAdmin") ||
@@ -109,7 +111,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                         "Ya se solicitó un código. Revise el último correo o espere antes de reenviar.", 429);
 
                 await GuardarAsync(manager, u, nuevo);
-                Auditar(db, u.Id, "SOLICITAR_VERIFICACION_CORREO", request.DestinoId.HasValue
+                Auditar(db, u.Id, AuditActions.SolicitarVerificacionCorreo, request.DestinoId.HasValue
                     ? "Solicitud administrativa de verificación de correo." : "Solicitud personal de verificación de correo.");
                 await db.SaveChangesAsync(token);
                 return u.Email!;
@@ -135,12 +137,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     var u = await manager.FindByIdAsync(destinoId.ToString());
                     if (u != null && (await LeerAsync(manager, u))?.Id == nuevo.Id)
                         await GuardarAsync(manager, u, nuevo with { Codigo = string.Empty, Fallos = MaxIntentos });
-                    Auditar(db, destinoId, "ERROR_ENVIO_VERIFICACION", "El servicio de correo no confirmó el envío.");
+                    Auditar(db, destinoId, AuditActions.ErrorEnvioVerificacion, "El servicio de correo no confirmó el envío.");
                     await db.SaveChangesAsync(token);
                     return true;
                 }, ct);
                 return OperacionResultadoDto.Fallo("No se pudo enviar el código. Espere el intervalo de reenvío e inténtelo nuevamente.");
             }
+            // Registrar aceptación por SMTP, no entrega al buzón ni verificación del titular.
+            await _executor.ExecuteAsync(destinoId, (db, manager, token) =>
+            {
+                Auditar(db, destinoId, AuditActions.EnvioVerificacionAceptado,
+                    "El servicio de correo aceptó el envío de verificación.");
+                return Task.FromResult(true);
+            }, ct);
             return OperacionResultadoDto.Exito("Código enviado. El titular debe ingresarlo en Verificar mi correo.", destinoId);
         }
 
@@ -167,7 +176,10 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                         var fallos = d.Fallos + 1;
                         await GuardarAsync(manager, u, d with { Fallos = fallos, UltimoIntento = intento,
                             Codigo = fallos >= MaxIntentos ? string.Empty : d.Codigo });
-                        Auditar(db, u.Id, "VERIFICACION_CORREO_FALLIDA", "Código incorrecto.");
+                        Auditar(db, u.Id, fallos >= MaxIntentos
+                            ? AuditActions.VerificacionCorreoIntentosAgotados
+                            : AuditActions.VerificacionCorreoFallida,
+                            fallos >= MaxIntentos ? "Se agotaron los intentos de verificación." : "Código incorrecto.");
                         await db.SaveChangesAsync(token);
                         d = d with { Fallos = fallos };
                     }
@@ -179,7 +191,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 u.EmailConfirmed = true;
                 Comprobar(await manager.UpdateAsync(u));
                 Comprobar(await manager.RemoveAuthenticationTokenAsync(u, Proveedor, Nombre));
-                Auditar(db, u.Id, "VERIFICAR_CORREO", "El titular verificó su correo institucional.");
+                Auditar(db, u.Id, AuditActions.VerificarCorreo, "El titular verificó su correo institucional.");
                 await db.SaveChangesAsync(token);
                 return OperacionResultadoDto.Exito("Correo verificado correctamente.", u.Id);
             }, ct);
@@ -235,7 +247,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
             => db.Auditorias.Add(new Auditoria
             {
                 UsuarioId = ActorId, Entidad = "Usuario", EntidadId = id.ToString(),
-                Accion = accion, DatosAdicionales = detalle, FechaCreacion = DateTime.UtcNow,
+                Accion = accion, DatosAdicionales = AuditDetail.Verificado(detalle), FechaCreacion = DateTime.UtcNow,
                 DireccionIp = _actual.IpAddress, Navegador = _actual.UserAgent
             });
     }

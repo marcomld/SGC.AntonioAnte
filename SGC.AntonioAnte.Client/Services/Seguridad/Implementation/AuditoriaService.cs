@@ -1,71 +1,44 @@
-﻿using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
-using SGC.AntonioAnte.Shared.DTOs.Common;
-using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auditorias;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using SGC.AntonioAnte.Client.Services.Seguridad.Contracts;
+using SGC.AntonioAnte.Shared.DTOs.Common;
+using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auditorias;
 
-namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation
+namespace SGC.AntonioAnte.Client.Services.Seguridad.Implementation;
+
+public sealed class AuditoriaService : IAuditoriaService
 {
-    public class AuditoriaService : IAuditoriaService
+    private readonly HttpClient _httpClient;
+    public AuditoriaService(HttpClient httpClient) => _httpClient = httpClient;
+
+    public async Task<ResultadoPaginadoDto<AuditLogResponseDto>?> ConsultarBitacoraAsync(
+        DateTime? fechaDesde, DateTime? fechaHasta, Guid? usuarioId, string? accion,
+        string? entidad, string? busqueda, int pagina = 1, int registrosPorPagina = 15,
+        CancellationToken cancellationToken = default)
     {
-        private readonly HttpClient _httpClient;
-        private readonly JsonSerializerOptions _jsonOptions;
-
-        public AuditoriaService(HttpClient httpClient)
+        var parametros = new List<string> { $"pagina={pagina}", $"registrosPorPagina={registrosPorPagina}" };
+        if (fechaDesde.HasValue) parametros.Add("fechaDesde=" + fechaDesde.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        if (fechaHasta.HasValue) parametros.Add("fechaHasta=" + fechaHasta.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        if (usuarioId.HasValue) parametros.Add($"usuarioId={usuarioId.Value:D}");
+        if (!string.IsNullOrWhiteSpace(accion)) parametros.Add("accion=" + Uri.EscapeDataString(accion.Trim()));
+        if (!string.IsNullOrWhiteSpace(entidad)) parametros.Add("entidad=" + Uri.EscapeDataString(entidad.Trim()));
+        if (!string.IsNullOrWhiteSpace(busqueda)) parametros.Add("busqueda=" + Uri.EscapeDataString(busqueda.Trim()));
+        try
         {
-            _httpClient = httpClient;
-            _jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            using var respuesta = await _httpClient.GetAsync("api/v1/seguridad/auditoria?" +
+                string.Join("&", parametros), cancellationToken);
+            if (!respuesta.IsSuccessStatusCode) return null;
+            return await respuesta.Content.ReadFromJsonAsync<ResultadoPaginadoDto<AuditLogResponseDto>>(
+                cancellationToken: cancellationToken);
         }
-
-        public async Task<ResultadoPaginadoDto<AuditLogResponseDto>?> ConsultarBitacoraAsync(
-            DateTime? fechaDesde,
-            DateTime? fechaHasta,
-            Guid? usuarioId,
-            string? accion,
-            string? entidad,
-            string? busqueda,
-            int pagina = 1,
-            int registrosPorPagina = 15)
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or NotSupportedException)
         {
-            try
-            {
-                var queryParams = new List<string>
-                {
-                    $"pagina={pagina}",
-                    $"registrosPorPagina={registrosPorPagina}"
-                };
-
-                if (fechaDesde.HasValue)
-                    queryParams.Add($"fechaDesde={fechaDesde.Value:yyyy-MM-dd}");
-
-                if (fechaHasta.HasValue)
-                    queryParams.Add($"fechaHasta={fechaHasta.Value:yyyy-MM-dd}");
-
-                if (usuarioId.HasValue)
-                    queryParams.Add($"usuarioId={usuarioId.Value}");
-
-                if (!string.IsNullOrWhiteSpace(accion))
-                    queryParams.Add($"accion={Uri.EscapeDataString(accion.Trim())}");
-
-                if (!string.IsNullOrWhiteSpace(entidad))
-                    queryParams.Add($"entidad={Uri.EscapeDataString(entidad.Trim())}");
-
-                if (!string.IsNullOrWhiteSpace(busqueda))
-                    queryParams.Add($"busqueda={Uri.EscapeDataString(busqueda.Trim())}");
-
-                string url = $"api/v1/seguridad/auditoria?{string.Join("&", queryParams)}";
-
-                var respuesta = await _httpClient.GetAsync(url);
-                if (respuesta.IsSuccessStatusCode)
-                {
-                    return await respuesta.Content.ReadFromJsonAsync<ResultadoPaginadoDto<AuditLogResponseDto>>(_jsonOptions);
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Error al consultar bitácora: {ex.Message}");
-            }
-
             return null;
         }
     }

@@ -121,7 +121,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
             var registro = await _executor.ExecuteAsync(
                 async (context, userManager, roleManager, ct) =>
                 {
+                    await context.BloquearGestionDepartamentosAsync(ct);
                     var actor = await AdministracionFuncionarioPolicy.ExigirActorAsync(context, userManager, _currentUserService, ct);
+                    await AdministracionFuncionarioPolicy.ExigirPermisosAsync(userManager, actor, Permissions.Usuarios.Creacion);
                     var ahora = DateTime.UtcNow;
                     // Reconocer un posible commit anterior durante un reintento de la estrategia SQL.
                     var registrado = await userManager.FindByIdAsync(nuevoId.ToString());
@@ -245,14 +247,17 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
             // La cuenta ya está confirmada en SQL. Un fallo SMTP no debe revertir ni aparentar que falló el registro.
             try
             {
-                await _mediator.Send(new SolicitarActivacionUsuarioCommand(nuevoId), cancellationToken);
+                var activacion = await _mediator.Send(new SolicitarActivacionUsuarioCommand(nuevoId)
+                { EsAltaInicial = true }, cancellationToken);
+                if (!activacion.Exitoso)
+                    return OperacionResultadoDto.Exito("Funcionario registrado. No se pudo confirmar el envío del enlace; puede reenviarlo.", nuevoId);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception)
             {
                 return OperacionResultadoDto.Exito("Funcionario registrado. No se pudo confirmar la solicitud de activación; puede reenviarla desde el listado.", nuevoId);
             }
-            return OperacionResultadoDto.Exito("Funcionario registrado. Se procesó la solicitud de activación; si procede, recibirá un código en su correo.", nuevoId);
+            return OperacionResultadoDto.Exito("Funcionario registrado. El servicio de correo aceptó el envío del enlace de activación.", nuevoId);
         }
     }
 }
