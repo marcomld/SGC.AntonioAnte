@@ -53,9 +53,13 @@
                             </dd>
                             <dt>Departamento</dt><dd>@(perfil.Departamento ?? "Sin departamento asignado")</dd>
                             <dt>Roles</dt><dd class="mb-0">
+                                @if (perfil.Roles.Length == 0)
+                                {
+                                    <span class="text-muted small">Sin roles asignados</span>
+                                }
                                 @foreach (var rol in perfil.Roles)
                                 {
-                                    <span class="badge text-bg-light border me-1 mb-1">@rol</span>
+                                    <span class="badge bg-secondary text-white me-1 mb-1">@rol</span>
                                 }
                             </dd>
                         </dl>
@@ -78,7 +82,7 @@
                         </div>
                         <div class="accion d-flex align-items-center gap-3">
                             <i class="bi bi-key text-primary fs-4"></i>
-                            <div class="flex-grow-1"><strong>Códigos de recuperación</strong><p class="small text-muted mb-0">@perfil.CodigosDisponibles de 10 disponibles</p></div>
+                            <div class="flex-grow-1"><strong>Códigos de recuperación</strong><p class="small text-muted mb-0">@perfil.CodigosDisponibles de @perfil.CodigosTotales disponibles</p></div>
                             <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue)" @onclick="() => Abrir(false)">Renovar</button>
                         </div>
                         <div class="accion d-flex align-items-center gap-3">

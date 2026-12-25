@@ -126,12 +126,13 @@ public sealed class GestionMfaPersonalHandler : IRequestHandler<MiPerfilQuery, M
             var u = await ExigirSesionAsync(db, manager, id, sid, token);
             var departamento = await db.Departamentos.AsNoTracking().Where(x => x.Id == u.DepartamentoId)
                 .Select(x => x.Nombre).SingleOrDefaultAsync(token);
+            var lote = await _recuperacion.ConsultarLoteAsync(manager, u, token);
             return new MiPerfilDto
             {
                 Identificacion = u.Identificacion, Nombres = u.Nombres, Apellidos = u.Apellidos,
                 Email = u.Email!, Departamento = departamento, Roles = (await manager.GetRolesAsync(u)).ToArray(),
                 CorreoConfirmado = u.EmailConfirmed, MfaActivo = true,
-                CodigosDisponibles = await _recuperacion.ContarAsync(manager, u, token)
+                CodigosDisponibles = lote.Disponibles, CodigosTotales = lote.Total
             };
         }, ct);
     }

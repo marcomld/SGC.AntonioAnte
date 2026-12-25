@@ -20,7 +20,11 @@ public sealed class MfaRecuperacionService
 {
     private const string Proveedor = "SGC.Mfa";
     private const string Nombre = "Recuperacion.v1";
-    private const int Cantidad = 10;
+    // Versión 1: lotes históricos de diez códigos. Versión 2: cinco.
+    // Conservar el propósito criptográfico y los lotes existentes hasta renovar.
+    private const int Cantidad = 5;
+    private const int CantidadHistorica = 10;
+    private const int VersionActual = 2;
     private readonly IDataProtector _protector;
     private readonly ICurrentUserService _current;
     private sealed record Estado(int Version, string[] Hashes)
@@ -56,18 +60,33 @@ public sealed class MfaRecuperacionService
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
-        await GuardarAsync(manager, u, new Estado(1, hashes.ToArray()));
+        await GuardarAsync(manager, u, new Estado(VersionActual, hashes.ToArray()));
         Auditar(db, u.Id, AuditActions.MfaCodigosRecuperacionGenerados,
-            "Lote inicial de 10 códigos de recuperación generado.");
+            $"Lote de {Cantidad} códigos de recuperación generado.");
         return codigos.ToArray();
     }
 
     internal async Task<int> ContarAsync(UserManager<Usuario> manager, Usuario u,
         CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        return (await LeerAsync(manager, u))?.Hashes.Length ?? 0;
+        var lote = await ConsultarLoteAsync(manager, u, ct);
+        return lote.Disponibles;
     }
+
+    internal async Task<(int Disponibles, int Total)> ConsultarLoteAsync(
+        UserManager<Usuario> manager, Usuario u, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var estado = await LeerAsync(manager, u);
+        return estado == null ? (0, Cantidad) : (estado.Hashes.Length, Capacidad(estado.Version));
+    }
+
+    private static int Capacidad(int version) => version switch
+    {
+        1 => CantidadHistorica,
+        VersionActual => Cantidad,
+        _ => throw EstadoInvalido()
+    };
 
     // Solo tras reautenticación o sustitución confirmada del segundo factor.
     // El siguiente login TOTP correcto emitirá un nuevo lote; el anterior
@@ -107,7 +126,7 @@ public sealed class MfaRecuperacionService
             }
             if (indice < 0) return false;
             var restantes = estado.Hashes.Where((_, i) => i != indice).ToArray();
-            await GuardarAsync(manager, u, new Estado(1, restantes));
+            await GuardarAsync(manager, u, estado with { Hashes = restantes });
             Auditar(db, u.Id, AuditActions.MfaCodigoRecuperacionUsado,
                 $"Código de recuperación consumido. Restantes: {restantes.Length}.");
             return true;
@@ -143,8 +162,8 @@ public sealed class MfaRecuperacionService
         try
         {
             var estado = JsonSerializer.Deserialize<Estado>(Protector(u.Id).Unprotect(valor));
-            if (estado == null || estado.Version != 1 || estado.Hashes == null ||
-                estado.Hashes.Length > Cantidad || estado.Hashes.Any(h => !EsHex(h, 64)) ||
+            if (estado == null || estado.Version is not (1 or VersionActual) || estado.Hashes == null ||
+                estado.Hashes.Length > Capacidad(estado.Version) || estado.Hashes.Any(h => !EsHex(h, 64)) ||
                 estado.Hashes.Distinct(StringComparer.OrdinalIgnoreCase).Count() != estado.Hashes.Length)
                 throw EstadoInvalido();
             return estado;

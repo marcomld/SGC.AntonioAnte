@@ -14,6 +14,7 @@ public sealed class MiPerfilDto
     public bool CorreoConfirmado { get; set; }
     public bool MfaActivo { get; set; }
     public int CodigosDisponibles { get; set; }
+    public int CodigosTotales { get; set; }
 }
 
 public sealed class MfaReautenticarDto
