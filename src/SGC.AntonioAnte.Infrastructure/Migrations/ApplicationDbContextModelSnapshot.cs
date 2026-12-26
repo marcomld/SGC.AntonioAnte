@@ -1041,8 +1041,14 @@ namespace SGC.AntonioAnte.Infrastructure.Migrations
 
                     b.HasIndex("DepartamentoId");
 
+                    b.HasIndex("Identificacion")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Usuarios_Identificacion");
+
                     b.HasIndex("NormalizedEmail")
-                        .HasDatabaseName("EmailIndex");
+                        .IsUnique()
+                        .HasDatabaseName("EmailIndex")
+                        .HasFilter("[NormalizedEmail] IS NOT NULL");
 
                     b.HasIndex("NormalizedUserName")
                         .IsUnique()
