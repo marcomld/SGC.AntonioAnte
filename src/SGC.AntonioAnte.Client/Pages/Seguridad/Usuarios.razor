@@ -138,6 +138,10 @@
                                     {
                                         <button type="button" class="btn btn-outline-warning" disabled="@corrigiendoCorreo" @onclick="() => AbrirCorreccionCorreo(funcionario)"><i class="bi bi-envelope-exclamation me-1" aria-hidden="true"></i>Corregir correo pendiente</button>
                                     }
+                                    @if (PuedeCambiarCorreoVerificado(funcionario))
+                                    {
+                                        <a class="btn btn-outline-warning" href="@($"seguridad/usuarios/{funcionario.Id:D}/cambio-correo")"><i class="bi bi-envelope-arrow-up me-1" aria-hidden="true"></i>Cambiar correo institucional</a>
+                                    }
                                     @if (PuedeSolicitarCorreo(funcionario) && MotivoCorreo(funcionario) == null)
                                     {
                                         <button type="button" class="btn btn-outline-primary" disabled="@enviandoCorreo" @onclick="() => AbrirSolicitud(funcionario)"><i class="bi bi-envelope me-1" aria-hidden="true"></i>Reenviar activación</button>
@@ -167,7 +171,7 @@
                                 {
                                     <p class="small text-muted mt-3 mb-0">Recuperación de contraseña no disponible: @motivo</p>
                                 }
-                                @if (!accesos.Administrar(Permissions.Usuarios.Edicion) && !PuedeCorregirCorreo(funcionario) &&
+                                @if (!accesos.Administrar(Permissions.Usuarios.Edicion) && !PuedeCorregirCorreo(funcionario) && !PuedeCambiarCorreoVerificado(funcionario) &&
                                     !(PuedeSolicitarCorreo(funcionario) && MotivoCorreo(funcionario) == null) &&
                                     !accesos.Administrar(Permissions.Usuarios.ConsultarPermisos) &&
                                     !(accesos.Principal(Permissions.Usuarios.RecuperacionAdministrativa) && MotivoRecuperacion(funcionario) == null) &&
@@ -1414,6 +1418,12 @@ else
         catch (Exception) { mensajeEnvio = "No se pudo confirmar el envío. Consulte el estado antes de repetir."; }
         finally { enviandoCorreo = false; }
     }
+
+    private bool PuedeCambiarCorreoVerificado(UsuarioResponseDto u) =>
+        accesos.Principal(Permissions.Usuarios.CambiarCorreo) &&
+        u.Id != accesos.UsuarioId && !EsProtegido(u) && u.EstadoActivo &&
+        u.EmailConfirmed && u.TienePassword && u.MfaConfigurado == true &&
+        !string.IsNullOrWhiteSpace(u.Email);
 
     private bool PuedeCorregirCorreo(UsuarioResponseDto u) =>
         accesos.Principal(Permissions.Usuarios.CambiarCorreo) &&

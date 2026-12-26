@@ -45,7 +45,7 @@
                     </div>
                     @if (!string.IsNullOrEmpty(avisoMensaje))
                     {
-                        <div class="alert @(Aviso == "clave-restablecida" ? "alert-success" : "alert-warning") border-0 small" role="status">@avisoMensaje</div>
+                        <div class="alert @((Aviso == "clave-restablecida" || Aviso == "correo-actualizado") ? "alert-success" : "alert-warning") border-0 small" role="status">@avisoMensaje</div>
                     }
                     @if (!string.IsNullOrEmpty(errorMensaje) || CuentaBloqueada)
                     {
@@ -352,6 +352,8 @@
             "mfa-actualizado" => "Seguridad actualizada. Inicia sesión con el autenticador vigente para recibir los nuevos códigos.",
             "mfa-actualizado-sin-aviso" => "Seguridad actualizada, pero no se confirmó el correo de aviso. Inicia sesión con el autenticador vigente.",
             "mfa-resultado-incierto" => "No se pudo confirmar el cambio MFA. Inicia sesión y verifica cuál autenticador está vigente antes de repetirlo.",
+            "correo-actualizado" => "Correo institucional actualizado. Inicia sesión con tu cédula, contraseña y autenticador habituales.",
+            "correo-resultado-incierto" => "No se pudo confirmar el cambio de correo. Inicia sesión y revisa Mi perfil antes de repetir la operación.",
             "clave-restablecida" => "Contraseña actualizada. Inicia sesión con tu nueva contraseña.",
             "logout-pendiente" => "El acceso local está cerrado, pero no se confirmó la revocación en el servidor. Inicia sesión nuevamente cuando haya conexión.",
             "conexion" => "No se pudo comprobar la sesión con el servidor. Puedes intentar iniciar sesión.",

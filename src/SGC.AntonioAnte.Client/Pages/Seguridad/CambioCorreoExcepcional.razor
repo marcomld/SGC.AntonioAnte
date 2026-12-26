@@ -1,0 +1,224 @@
+@page "/seguridad/usuarios/{Id:guid}/cambio-correo"
+@using System
+@using System.Linq
+@using System.Net.Http.Json
+@using System.Threading
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using SGC.AntonioAnte.Client.Infrastructure.Http
+@using SGC.AntonioAnte.Client.Infrastructure.Security
+@using SGC.AntonioAnte.Shared.Constants
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
+@attribute [Authorize(Roles = "SuperAdmin", Policy = Permissions.Usuarios.CambiarCorreo)]
+@implements IDisposable
+@inject HttpClient Api
+@inject AuthSessionState SessionState
+
+<PageTitle>Cambio excepcional de correo | SGC Antonio Ante</PageTitle>
+<section class="py-4">
+    <a class="text-decoration-none small" href="@($"seguridad/usuarios/{Id:D}")"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>Regresar</a>
+    <h1 class="h3 fw-bold mt-3">Cambio excepcional de correo</h1>
+    @if (cargando)
+    {
+        <div role="status" class="text-muted mt-4"><span class="spinner-border spinner-border-sm me-2"></span>Consultando funcionario...</div>
+    }
+    else
+    {
+        <div class="card border-0 shadow-sm rounded-4 mx-auto mt-4" style="max-width: 680px;">
+            <div class="card-body p-4">
+                @if (!string.IsNullOrEmpty(mensaje))
+                {
+                    <div class="alert @(confirmado && correoConfirmado ? "alert-success" : "alert-warning")" role="alert">@mensaje</div>
+                }
+                @if (destino != null)
+                {
+                    <dl class="mb-3">
+                        <dt>Funcionario</dt><dd>@destino.Nombres @destino.Apellidos</dd>
+                        <dt>Correo institucional verificado</dt><dd class="text-break">@destino.Email</dd>
+                    </dl>
+                }
+                @if (elegible && !confirmado && !incierto)
+                {
+                    <div class="alert alert-warning small">El funcionario debe conservar su contraseña y autenticador. El correo actual seguirá vigente hasta que confirme el cambio desde Mi perfil. La autorización se enviará al nuevo buzón y se avisará al anterior.</div>
+                    <EditForm Model="dto" OnValidSubmit="EmitirAsync">
+                        <DataAnnotationsValidator />
+                        <div class="mb-3">
+                            <label class="form-label" for="correo-nuevo">Nuevo correo institucional</label>
+                            <InputText id="correo-nuevo" type="email" class="form-control" @bind-Value="dto.NuevoCorreo" maxlength="256" autocomplete="off" disabled="@ocupado" />
+                            <ValidationMessage For="@(() => dto.NuevoCorreo)" class="small text-danger" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="motivo-mfa">Motivo</label>
+                            <InputSelect id="motivo-mfa" class="form-select" @bind-Value="dto.Motivo" disabled="@ocupado">
+                                <option value="">Selecciona el motivo</option>
+                                <option value="BUZON_INACCESIBLE">Buzón anterior inaccesible</option>
+                                <option value="CAMBIO_INSTITUCIONAL">Cambio institucional</option>
+                                <option value="CORRECCION_ACTIVADA">Corrección de correo de cuenta activa</option>
+                            </InputSelect>
+                            <ValidationMessage For="@(() => dto.Motivo)" class="small text-danger" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="referencia-mfa">Referencia del caso institucional</label>
+                            <InputText id="referencia-mfa" class="form-control" @bind-Value="dto.Referencia" maxlength="40" disabled="@ocupado" />
+                            <div class="form-text">Identificador del caso o ticket, de 4 a 40 caracteres. No incluyas contraseñas, cédulas ni códigos de seguridad.</div>
+                            <ValidationMessage For="@(() => dto.Referencia)" class="small text-danger" />
+                        </div>
+                        <div class="form-check mb-4">
+                            <InputCheckbox id="identidad-mfa" class="form-check-input" @bind-Value="dto.IdentidadVerificada" disabled="@ocupado" />
+                            <label class="form-check-label" for="identidad-mfa">Verifiqué personalmente la identidad del titular y autoricé esta solicitud.</label>
+                        </div>
+                        <h2 class="h6 fw-bold">Confirma tu identidad de SuperAdmin</h2>
+                        <div class="mb-3">
+                            <label class="form-label" for="password-mfa-admin">Tu contraseña actual</label>
+                            <InputText id="password-mfa-admin" type="password" class="form-control" @bind-Value="dto.Password" autocomplete="current-password" maxlength="256" disabled="@ocupado" />
+                            <ValidationMessage For="@(() => dto.Password)" class="small text-danger" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="codigo-mfa-admin">Código de tu autenticador (seis dígitos)</label>
+                            <InputText id="codigo-mfa-admin" class="form-control" @bind-Value="dto.CodigoTotp" maxlength="6" inputmode="numeric" autocomplete="off" disabled="@ocupado" />
+                            <ValidationMessage For="@(() => dto.CodigoTotp)" class="small text-danger" />
+                        </div>
+                        <button type="submit" class="btn btn-warning" disabled="@(ocupado || !dto.IdentidadVerificada)">
+                            @(ocupado ? "Autorizando..." : "Autorizar cambio de correo")
+                        </button>
+                    </EditForm>
+                }
+                @if (!elegible && destino != null && !confirmado && !incierto)
+                {
+                    <p class="text-muted small mb-0">La cuenta no reúne las condiciones del cambio excepcional de correo.</p>
+                }
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+    private readonly CancellationTokenSource vida = new();
+    private UsuarioResponseDto? destino;
+    private SolicitarCambioCorreoExcepcionalDto dto = new();
+    private bool cargando, ocupado, elegible, confirmado, correoConfirmado, incierto, disposed;
+    private string mensaje = string.Empty;
+    private long revision;
+    private Guid? sesionCargada;
+    private Guid? actorCargado;
+
+    protected override void OnInitialized() => SessionState.EstadoCambiado += AlCambiarSesion;
+
+    private void AlCambiarSesion()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (disposed || MismaSesion()) return;
+            ++revision;
+            dto.Password = dto.CodigoTotp = string.Empty;
+            dto = new(); destino = null; elegible = false; ocupado = false; cargando = false;
+            confirmado = false; incierto = false; mensaje = "La sesión cambió. Regresa al perfil e inicia nuevamente.";
+            StateHasChanged();
+        });
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var v = ++revision;
+        dto.Password = dto.CodigoTotp = string.Empty;
+        var id = Id;
+        var sesion = SessionState.Sesion;
+        sesionCargada = sesion?.SesionId;
+        actorCargado = sesion?.UsuarioId;
+        destino = null; dto = new(); elegible = false; confirmado = false; incierto = false;
+        correoConfirmado = false; ocupado = false; mensaje = string.Empty; cargando = true;
+        try
+        {
+            if (sesion == null || id == Guid.Empty || id == sesion.UsuarioId) return;
+            using var respuesta = await Api.GetAsync($"api/v1/seguridad/usuarios/{id:D}", vida.Token);
+            if (!respuesta.IsSuccessStatusCode)
+            {
+                if (!disposed && revision == v) mensaje = "No se pudo consultar la cuenta.";
+                return;
+            }
+            var usuario = await respuesta.Content.ReadFromJsonAsync<UsuarioResponseDto>(cancellationToken: vida.Token);
+            if (disposed || revision != v || !MismaSesion() || usuario?.Id != id) return;
+            destino = usuario;
+            elegible = usuario.EstadoActivo && usuario.EmailConfirmed && usuario.TienePassword &&
+                usuario.MfaConfigurado == true && !string.IsNullOrWhiteSpace(usuario.Email) &&
+                usuario.Roles?.Any(r => string.Equals(r, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(r, "AdminSistemas", StringComparison.OrdinalIgnoreCase)) == false;
+            dto.CorreoEsperado = usuario.Email;
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception) { if (!disposed && revision == v) mensaje = "No se pudo consultar la cuenta."; }
+        finally { if (!disposed && revision == v) cargando = false; }
+    }
+
+    private bool MismaSesion() => sesionCargada.HasValue && actorCargado.HasValue &&
+        SessionState.Sesion?.SesionId == sesionCargada && SessionState.Sesion?.UsuarioId == actorCargado;
+
+    private async Task EmitirAsync()
+    {
+        if (ocupado || !elegible || confirmado || incierto || destino?.Id != Id ||
+            !dto.IdentidadVerificada || !MismaSesion()) return;
+        if (string.Equals(dto.NuevoCorreo, dto.CorreoEsperado, StringComparison.OrdinalIgnoreCase))
+        {
+            mensaje = "El nuevo correo debe ser diferente del actual.";
+            return;
+        }
+        var v = revision;
+        var id = Id;
+        var solicitud = dto;
+        ocupado = true; mensaje = string.Empty;
+        try
+        {
+            using var respuesta = await Api.PostAsJsonAsync($"api/v1/seguridad/usuarios/{id:D}/cambio-correo-excepcional", solicitud, vida.Token);
+            if (disposed || v != revision || !MismaSesion()) return;
+            if (!respuesta.IsSuccessStatusCode)
+            {
+                var detalle = (await AuthHttpResponseReader.LeerErrorAsync(respuesta, vida.Token)).Mensaje;
+                if (disposed || v != revision || !MismaSesion()) return;
+                incierto = (int)respuesta.StatusCode >= 500;
+                mensaje = incierto ? "No se pudo confirmar la emisión. Consulta al titular antes de solicitar otra autorización."
+                    : string.IsNullOrWhiteSpace(detalle) ? "No se aceptó la solicitud. Comprueba los datos y la reautenticación." : detalle;
+                return;
+            }
+            var resultado = await respuesta.Content.ReadFromJsonAsync<EmisionCambioCorreoDto>(cancellationToken: vida.Token);
+            if (disposed || v != revision || !MismaSesion()) return;
+            if (resultado == null)
+            {
+                incierto = true; mensaje = "No se pudo confirmar el resultado. No repitas la operación sin consultar el estado.";
+                return;
+            }
+            confirmado = true; correoConfirmado = resultado.EnvioNuevoAceptado && resultado.AvisoAnteriorAceptado;
+            mensaje = "Autorización emitida. El correo actual sigue vigente. " +
+                (resultado.EnvioNuevoAceptado
+                    ? "El servidor de correo aceptó el envío al nuevo buzón. El funcionario debe confirmar desde Mi perfil antes de que expire la autorización (15 minutos desde la emisión)."
+                    : "No se confirmó el envío al nuevo buzón. Consulta al titular antes de solicitar otra autorización.") +
+                (resultado.AvisoAnteriorAceptado
+                    ? " El servidor aceptó el aviso al correo anterior."
+                    : " No se confirmó el envío del aviso al correo anterior.");
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (Exception)
+        {
+            if (!disposed && revision == v && MismaSesion())
+            {
+                incierto = true; mensaje = "No se pudo confirmar la operación. Consulta al titular antes de solicitar otra autorización.";
+            }
+        }
+        finally
+        {
+            solicitud.Password = string.Empty; solicitud.CodigoTotp = string.Empty;
+            if (!disposed && revision == v) ocupado = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true; ++revision;
+        SessionState.EstadoCambiado -= AlCambiarSesion;
+        dto.Password = string.Empty; dto.CodigoTotp = string.Empty;
+        vida.Cancel(); vida.Dispose();
+    }
+}

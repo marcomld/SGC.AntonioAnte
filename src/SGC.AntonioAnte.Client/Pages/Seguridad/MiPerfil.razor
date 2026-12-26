@@ -8,6 +8,8 @@
 @using SGC.AntonioAnte.Client.Infrastructure.Security
 @using SGC.AntonioAnte.Client.Services.Seguridad.Contracts
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
+@using SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
+@using System.Linq
 @attribute [Authorize]
 @implements IDisposable
 @inject HttpClient Api
@@ -78,13 +80,24 @@
                         <div class="accion d-flex align-items-center gap-3">
                             <i class="bi bi-phone text-primary fs-4"></i>
                             <div class="flex-grow-1"><strong>Aplicación autenticadora</strong><p class="small text-muted mb-0">Configura un nuevo dispositivo sin desactivar MFA.</p></div>
-                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue)" @onclick="() => Abrir(true)">Cambiar</button>
+                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue || mostrarCorreo)" @onclick="() => Abrir(true)">Cambiar</button>
                         </div>
                         <div class="accion d-flex align-items-center gap-3">
                             <i class="bi bi-key text-primary fs-4"></i>
                             <div class="flex-grow-1"><strong>Códigos de recuperación</strong><p class="small text-muted mb-0">@perfil.CodigosDisponibles de @perfil.CodigosTotales disponibles</p></div>
-                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue)" @onclick="() => Abrir(false)">Renovar</button>
+                            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue || mostrarCorreo)" @onclick="() => Abrir(false)">Renovar</button>
                         </div>
+                        @if (PuedeGestionarCorreo)
+                        {
+                            <div class="accion d-flex align-items-center gap-3">
+                                <i class="bi bi-envelope text-primary fs-4" aria-hidden="true"></i>
+                                <div class="flex-grow-1">
+                                    <strong>Correo institucional</strong>
+                                    <p class="small text-muted mb-0">@(PendienteVigente ? "Tienes una autorización pendiente." : "Consulta si Sistemas autorizó un cambio de correo.")</p>
+                                </div>
+                                <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(ocupado || modo.HasValue || mostrarCorreo)" @onclick="AbrirCorreoAsync">@(PendienteVigente ? "Revisar cambio" : "Consultar")</button>
+                            </div>
+                        }
                         <div class="accion d-flex align-items-center gap-3">
                             <i class="bi bi-lock text-primary fs-4"></i>
                             <div class="flex-grow-1"><strong>Contraseña</strong><p class="small text-muted mb-0">Actualizar credenciales de acceso.</p></div>
@@ -92,6 +105,65 @@
                         </div>
                     </div>
                 </div>
+                @if (mostrarCorreo && PuedeGestionarCorreo)
+                {
+                    <div class="card border-0 shadow-sm perfil-card mt-4">
+                        <div class="card-body p-4">
+                            <h2 class="h5 fw-bold">Cambio de correo institucional</h2>
+                            @if (!string.IsNullOrEmpty(errorCorreo))
+                            {
+                                <div class="alert @(correoCancelado ? "alert-success" : "alert-warning") small" role="alert">@errorCorreo</div>
+                            }
+                            @if (ocupado)
+                            {
+                                <p role="status" class="small text-muted"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Procesando...</p>
+                            }
+                            @if (PendienteVigente)
+                            {
+                                <p class="small text-muted">El correo actual sigue vigente. Confirma solo si reconoces la solicitud.</p>
+                                <dl>
+                                    <dt>Correo nuevo</dt><dd class="text-break">@correoPendiente!.NuevoCorreo</dd>
+                                    <dt>Vence</dt><dd>@correoPendiente!.ExpiraUtc!.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss")</dd>
+                                </dl>
+                                <EditForm Model="confirmarCorreo" OnValidSubmit="ConfirmarCorreoAsync">
+                                    <DataAnnotationsValidator />
+                                    <div class="mb-3">
+                                        <label for="correo-autorizacion" class="form-label">Autorización recibida en el nuevo correo</label>
+                                        <InputText id="correo-autorizacion" class="form-control" @bind-Value="confirmarCorreo.Autorizacion" maxlength="43" autocomplete="off" spellcheck="false" disabled="@ocupado" />
+                                        <ValidationMessage For="@(() => confirmarCorreo.Autorizacion)" class="small text-danger" />
+                                    </div>
+                                    <div class="mb-3">
+                                        <label for="correo-password" class="form-label">Contraseña actual</label>
+                                        <InputText id="correo-password" type="password" class="form-control" @bind-Value="confirmarCorreo.Password" maxlength="256" autocomplete="current-password" disabled="@ocupado" />
+                                        <ValidationMessage For="@(() => confirmarCorreo.Password)" class="small text-danger" />
+                                    </div>
+                                    <div class="mb-3">
+                                        <label for="correo-totp" class="form-label">Código de tu autenticador (seis dígitos)</label>
+                                        <InputText id="correo-totp" class="form-control" @bind-Value="confirmarCorreo.CodigoTotp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" disabled="@ocupado" />
+                                        <ValidationMessage For="@(() => confirmarCorreo.CodigoTotp)" class="small text-danger" />
+                                    </div>
+                                    <div class="alert alert-info small">Al confirmar se cerrarán tus sesiones y se invalidarán las recuperaciones de contraseña anteriores. Tu contraseña y autenticador no cambiarán.</div>
+                                    <div class="d-flex flex-wrap gap-2">
+                                        <button type="submit" class="btn btn-primary" disabled="@ocupado">Confirmar cambio</button>
+                                        <button type="button" class="btn btn-outline-danger" @onclick="CancelarCorreoAsync" disabled="@ocupado">Cancelar solicitud</button>
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="CerrarCorreo" disabled="@ocupado">Cerrar</button>
+                                    </div>
+                                </EditForm>
+                            }
+                            else if (!ocupado)
+                            {
+                                @if (string.IsNullOrEmpty(errorCorreo))
+                                {
+                                    <p class="small text-muted">No tienes una autorización vigente. Si necesitas cambiar tu correo, contacta a Sistemas.</p>
+                                }
+                                <div class="d-flex flex-wrap gap-2">
+                                    <button type="button" class="btn btn-outline-primary" @onclick="AbrirCorreoAsync">Volver a consultar</button>
+                                    <button type="button" class="btn btn-outline-secondary" @onclick="CerrarCorreo">Cerrar</button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
                 @if (modo.HasValue)
                 {
                     <div class="card border-0 shadow-sm perfil-card mt-4">
@@ -158,6 +230,18 @@
 
 @code {
     private const string Ruta = "api/v1/seguridad/mi-perfil";
+    private const string RutaCorreo = "api/v1/seguridad/usuarios/mi-correo/cambio-excepcional";
+    private CambioCorreoPendienteDto? correoPendiente;
+    private ConfirmarCambioCorreoExcepcionalDto confirmarCorreo = new();
+    private bool mostrarCorreo, correoCancelado;
+    private string errorCorreo = "";
+    private bool PuedeGestionarCorreo => perfil is { CorreoConfirmado: true, MfaActivo: true } &&
+        !string.IsNullOrWhiteSpace(perfil.Email) && perfil.Roles != null &&
+        !perfil.Roles.Any(r => string.Equals(r, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r, "AdminSistemas", StringComparison.OrdinalIgnoreCase));
+    private bool PendienteVigente => correoPendiente is { Pendiente: true, ExpiraUtc: not null } &&
+        correoPendiente.ExpiraUtc.Value > DateTimeOffset.UtcNow &&
+        !string.IsNullOrWhiteSpace(correoPendiente.NuevoCorreo);
     private MiPerfilDto? perfil;
     private MfaReautenticarDto prueba = new();
     private MfaConfirmarCambioDto confirmar = new();
@@ -183,7 +267,7 @@
         _ = InvokeAsync(() =>
         {
             if (disposed || MismaSesion) return;
-            Cerrar(); perfil = null; StateHasChanged();
+            Cerrar(); LimpiarCorreo(); correoPendiente = null; perfil = null; StateHasChanged();
         });
     }
 
@@ -201,7 +285,12 @@
                 return;
             }
             var datos = await res.Content.ReadFromJsonAsync<MiPerfilDto>();
-            if (!disposed && MismaSesion) perfil = datos;
+            if (!disposed && MismaSesion)
+            {
+                perfil = datos;
+                correoPendiente = null;
+                if (PuedeGestionarCorreo) await ConsultarCorreoAsync();
+            }
         }
         catch (Exception) { if (!disposed) error = "No se pudo consultar el perfil."; }
         finally { cargando = false; }
@@ -209,7 +298,7 @@
 
     private void Abrir(bool cambio)
     {
-        if (ocupado || !MismaSesion) return;
+        if (ocupado || !MismaSesion || mostrarCorreo) return;
         Cerrar(); modo = cambio; error = "";
     }
 
@@ -217,6 +306,155 @@
     {
         prueba.Password = prueba.Codigo = confirmar.Codigo = "";
         prueba = new(); confirmar = new(); config = null; modo = null;
+    }
+
+    private void LimpiarCorreo()
+    {
+        confirmarCorreo.Autorizacion = confirmarCorreo.Password = confirmarCorreo.CodigoTotp = "";
+        confirmarCorreo = new();
+        mostrarCorreo = false;
+        correoCancelado = false;
+        errorCorreo = "";
+    }
+
+    private void CerrarCorreo()
+    {
+        if (!ocupado) LimpiarCorreo();
+    }
+
+    private async Task ConsultarCorreoAsync()
+    {
+        correoPendiente = null;
+        correoCancelado = false;
+        errorCorreo = "";
+        try
+        {
+            using var res = await Api.GetAsync(RutaCorreo);
+            if (disposed || !MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                errorCorreo = "No se pudo consultar la autorización. Vuelve a consultar.";
+                return;
+            }
+            var datos = await res.Content.ReadFromJsonAsync<CambioCorreoPendienteDto>();
+            if (disposed || !MismaSesion) return;
+            if (datos == null || (datos.Pendiente &&
+                (string.IsNullOrWhiteSpace(datos.NuevoCorreo) || !datos.ExpiraUtc.HasValue)))
+            {
+                errorCorreo = "La respuesta de la autorización no es válida. Vuelve a consultar.";
+                return;
+            }
+            correoPendiente = datos;
+        }
+        catch (Exception)
+        {
+            if (!disposed && MismaSesion) errorCorreo = "No se pudo consultar la autorización. Vuelve a consultar.";
+        }
+    }
+
+    private async Task AbrirCorreoAsync()
+    {
+        if (ocupado || disposed || !MismaSesion || modo.HasValue || !PuedeGestionarCorreo) return;
+        LimpiarCorreo(); mostrarCorreo = true; ocupado = true;
+        try { await ConsultarCorreoAsync(); }
+        finally { ocupado = false; }
+    }
+
+    private async Task CancelarCorreoAsync()
+    {
+        if (ocupado || disposed || !MismaSesion || !mostrarCorreo || !PuedeGestionarCorreo || !PendienteVigente) return;
+        ocupado = true; errorCorreo = "";
+        try
+        {
+            using var res = await Api.DeleteAsync(RutaCorreo);
+            if (disposed || !MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                var detalle = (await AuthHttpResponseReader.LeerErrorAsync(res, CancellationToken.None)).Mensaje;
+                if (!disposed && MismaSesion)
+                {
+                    if ((int)res.StatusCode >= 500 || (int)res.StatusCode == 410) correoPendiente = null;
+                    errorCorreo = string.IsNullOrWhiteSpace(detalle) ? "No se confirmó la cancelación. Vuelve a consultar." : detalle;
+                }
+                return;
+            }
+            var cancelado = await res.Content.ReadFromJsonAsync<bool>();
+            if (!disposed && MismaSesion)
+            {
+                correoPendiente = null;
+                correoCancelado = cancelado;
+                errorCorreo = cancelado ? "Solicitud cancelada. Tu correo actual no cambió." : "No se confirmó la cancelación. Vuelve a consultar.";
+            }
+        }
+        catch (Exception)
+        {
+            if (!disposed && MismaSesion)
+            {
+                correoPendiente = null;
+                errorCorreo = "No se pudo confirmar la cancelación. Vuelve a consultar antes de repetirla.";
+            }
+        }
+        finally
+        {
+            confirmarCorreo.Autorizacion = confirmarCorreo.Password = confirmarCorreo.CodigoTotp = "";
+            ocupado = false;
+        }
+    }
+
+    private async Task ConfirmarCorreoAsync()
+    {
+        if (ocupado || disposed || !MismaSesion || !mostrarCorreo || !PuedeGestionarCorreo) return;
+        if (!PendienteVigente)
+        {
+            correoPendiente = null;
+            errorCorreo = "La autorización expiró. Vuelve a consultar.";
+            return;
+        }
+        var solicitud = confirmarCorreo;
+        ocupado = true; errorCorreo = "";
+        var cerrarSesion = false;
+        var aviso = "correo-resultado-incierto";
+        try
+        {
+            using var res = await Api.PostAsJsonAsync(RutaCorreo + "/confirmar", solicitud);
+            if (!MismaSesion) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                if ((int)res.StatusCode >= 500) { cerrarSesion = true; return; }
+                var detalle = (await AuthHttpResponseReader.LeerErrorAsync(res, CancellationToken.None)).Mensaje;
+                if (disposed || !MismaSesion) return;
+                errorCorreo = string.IsNullOrWhiteSpace(detalle) ? "No se aceptó la confirmación. Comprueba tus datos." : detalle;
+                if ((int)res.StatusCode == 410) correoPendiente = null;
+                return;
+            }
+            cerrarSesion = true;
+            if (await res.Content.ReadFromJsonAsync<bool>()) aviso = "correo-actualizado";
+        }
+        catch (Exception) { cerrarSesion = true; }
+        finally
+        {
+            solicitud.Autorizacion = solicitud.Password = solicitud.CodigoTotp = "";
+            try
+            {
+                if (cerrarSesion && MismaSesion)
+                {
+                    LimpiarCorreo(); correoPendiente = null;
+                    RecoveryState.Limpiar();
+                    try { await AuthService.LogoutAsync(); }
+                    catch (Exception)
+                    {
+                        if (MismaSesion)
+                        {
+                            SessionState.LimpiarSesion(EstadoSesionCliente.RevocacionPendiente);
+                            try { await LogoutPending.MarcarAsync(); } catch (Microsoft.JSInterop.JSException) { }
+                        }
+                    }
+                    if (!disposed && SessionState.Sesion == null)
+                        Navigation.NavigateTo("login?aviso=" + aviso + "&reautenticar=1", replace: true);
+                }
+            }
+            finally { ocupado = false; }
+        }
     }
 
     private async Task CancelarAsync()
@@ -339,6 +577,8 @@
         disposed = true;
         SessionState.EstadoCambiado -= AlCambiarSesion;
         Cerrar();
+        LimpiarCorreo();
+        correoPendiente = null;
         perfil = null;
     }
 }
