@@ -70,6 +70,10 @@ namespace SGC.AntonioAnte.Shared.Constants
         public const string MfaVerificado = "MFA_VERIFICADO";
         public const string MfaCodigoRechazado = "MFA_CODIGO_RECHAZADO";
         public const string MfaIntentosAgotados = "MFA_INTENTOS_AGOTADOS";
+        public const string CambioCorreoExcepcionalSolicitado = "CAMBIO_CORREO_EXCEPCIONAL_SOLICITADO";
+        public const string CambioCorreoExcepcionalConfirmado = "CAMBIO_CORREO_EXCEPCIONAL_CONFIRMADO";
+        public const string CambioCorreoExcepcionalRechazado = "CAMBIO_CORREO_EXCEPCIONAL_RECHAZADO";
+        public const string CambioCorreoExcepcionalCancelado = "CAMBIO_CORREO_EXCEPCIONAL_CANCELADO";
         public const string CorregirCorreoPendiente = "CORREGIR_CORREO_PENDIENTE";
         public const string SolicitarActivacion = "SOLICITAR_ACTIVACION";
         public const string ActivarCredenciales = "ACTIVAR_CREDENCIALES";
