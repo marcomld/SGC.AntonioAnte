@@ -144,8 +144,8 @@
                     <EditForm Model="@credenciales" OnValidSubmit="HandleValidSubmit">
                         <DataAnnotationsValidator />
                         <div class="form-floating mb-3">
-                            <InputText id="identificacion" class="form-control" @bind-Value="credenciales.Identificacion" placeholder="100xxxxxxx" disabled="@(procesando || CuentaBloqueada)" autocomplete="username" inputmode="numeric" />
-                            <label for="identificacion">Identificación (Cédula)</label>
+                            <InputText id="identificacion" class="form-control" @bind-Value="credenciales.Identificacion" placeholder="Cédula o nombre de usuario" disabled="@(procesando || CuentaBloqueada)" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="50" />
+                            <label for="identificacion">Cédula o nombre de usuario</label>
                             <ValidationMessage For="@(() => credenciales.Identificacion)" class="text-danger small mt-1" />
                         </div>
                         <div class="form-floating mb-4 position-relative">
@@ -352,7 +352,7 @@
             "mfa-actualizado" => "Seguridad actualizada. Inicia sesión con el autenticador vigente para recibir los nuevos códigos.",
             "mfa-actualizado-sin-aviso" => "Seguridad actualizada, pero no se confirmó el correo de aviso. Inicia sesión con el autenticador vigente.",
             "mfa-resultado-incierto" => "No se pudo confirmar el cambio MFA. Inicia sesión y verifica cuál autenticador está vigente antes de repetirlo.",
-            "correo-actualizado" => "Correo institucional actualizado. Inicia sesión con tu cédula, contraseña y autenticador habituales.",
+            "correo-actualizado" => "Correo institucional actualizado. Inicia sesión con tu cédula o nombre de usuario, contraseña y autenticador habituales.",
             "correo-resultado-incierto" => "No se pudo confirmar el cambio de correo. Inicia sesión y revisa Mi perfil antes de repetir la operación.",
             "clave-restablecida" => "Contraseña actualizada. Inicia sesión con tu nueva contraseña.",
             "logout-pendiente" => "El acceso local está cerrado, pero no se confirmó la revocación en el servidor. Inicia sesión nuevamente cuando haya conexión.",

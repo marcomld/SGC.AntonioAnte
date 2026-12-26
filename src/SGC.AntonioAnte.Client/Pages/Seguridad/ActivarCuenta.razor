@@ -10,6 +10,8 @@
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.JSInterop
 @using SGC.AntonioAnte.Shared.DTOs.Common
+@using SGC.AntonioAnte.Client.Shared
+@using SGC.AntonioAnte.Shared.Validaciones.Seguridad
 @using SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth
 @inject NavigationManager Navigation
 @inject IHttpClientFactory HttpFactory
@@ -37,19 +39,20 @@
             else if (enlaceValido)
             {
                 <p>Establece tu contraseña personal. El enlace se validará al confirmar.</p>
-                <p class="small text-muted">Mínimo 8 caracteres, con mayúscula, minúscula, número y carácter especial.</p>
                 <EditForm Model="datos" OnValidSubmit="CompletarAsync">
                     <DataAnnotationsValidator />
                     <ValidationSummary class="text-danger" />
                     <div class="mb-3">
                         <label for="nueva" class="form-label">Nueva contraseña</label>
-                        <InputText id="nueva" class="form-control" type="password" autocomplete="new-password"
+                        <InputTextEnVivo id="nueva" aria-describedby="requisitos-activacion" class="form-control" type="password" autocomplete="new-password"
                                    @bind-Value="datos.NuevaPassword" disabled="@procesando" maxlength="256" />
+                        <CriteriosValidacion Id="requisitos-activacion" Criterios="@ReglasPassword.Evaluar(datos.NuevaPassword)" />
                     </div>
                     <div class="mb-3">
                         <label for="confirmar" class="form-label">Confirmar contraseña</label>
                         <input id="confirmar" class="form-control" type="password" autocomplete="new-password"
-                               @bind="confirmacion" disabled="@procesando" maxlength="256" required />
+                               @bind="confirmacion" @bind:event="oninput" aria-describedby="coincidencia-activacion" disabled="@procesando" maxlength="256" required />
+                        <CriteriosValidacion Id="coincidencia-activacion" Criterios="@(new[] { new CriterioValidacion("Las contraseñas coinciden.", !string.IsNullOrEmpty(confirmacion) && string.Equals(datos.NuevaPassword, confirmacion, StringComparison.Ordinal)) })" />
                     </div>
                     <button type="submit" class="btn btn-primary w-100" disabled="@procesando">
                         @(procesando ? "Procesando..." : "Activar cuenta")
@@ -184,7 +187,7 @@
                 {
                     exito = completado = true;
                     datos.Token = string.Empty;
-                    mensaje = "Cuenta activada. Ingrese con su cédula y contraseña.";
+                    mensaje = "Cuenta activada. Ingrese con su cédula o nombre de usuario y contraseña.";
                     return;
                 }
             }

@@ -1,0 +1,20 @@
+@using System
+@using System.Collections.Generic
+@using Microsoft.AspNetCore.Components
+@using SGC.AntonioAnte.Shared.Validaciones.Seguridad
+
+<ul id="@Id" class="list-unstyled small mt-2 mb-2 criterios-validacion" aria-label="@Etiqueta">
+    @foreach (var criterio in Criterios)
+    {
+        <li class="d-flex gap-2 align-items-start @(criterio.Cumplido ? "text-success" : "text-muted")">
+            <i class="bi @(criterio.Cumplido ? "bi-check-circle-fill" : "bi-circle")" aria-hidden="true"></i>
+            <span><span class="visually-hidden">@(criterio.Cumplido ? "Cumplido: " : "Pendiente: ")</span>@criterio.Texto</span>
+        </li>
+    }
+</ul>
+
+@code {
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string Etiqueta { get; set; } = "Requisitos del campo";
+    [Parameter] public IReadOnlyList<CriterioValidacion> Criterios { get; set; } = Array.Empty<CriterioValidacion>();
+}

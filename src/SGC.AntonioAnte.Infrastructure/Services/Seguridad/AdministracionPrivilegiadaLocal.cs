@@ -6,6 +6,7 @@ using SGC.AntonioAnte.Application.Seguridad.Roles.Policies;
 using SGC.AntonioAnte.Domain.Seguridad.Entities;
 using SGC.AntonioAnte.Infrastructure.Persistence.Seeders;
 using SGC.AntonioAnte.Shared.Constants;
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 using System;
 using System.Linq;
 using System.Security.Claims;
@@ -297,10 +298,12 @@ public sealed class AdministracionPrivilegiadaLocal
             await usuarios.IsLockedOutAsync(u))
             return false;
 
-        var nombre = usuarios.NormalizeName(u.Identificacion.Trim());
+        if (!ReglasNombreUsuario.EsIdentificacion(u.Identificacion) ||
+            !ReglasNombreUsuario.EsNombrePersistidoValido(u.UserName, u.Identificacion))
+            return false;
+        var nombre = usuarios.NormalizeName(u.UserName);
         var correo = usuarios.NormalizeEmail(u.Email);
         if (string.IsNullOrWhiteSpace(nombre) || string.IsNullOrWhiteSpace(correo) ||
-            !string.Equals(usuarios.NormalizeName(u.UserName), nombre, StringComparison.Ordinal) ||
             !string.Equals(u.NormalizedUserName, nombre, StringComparison.Ordinal) ||
             !string.Equals(u.NormalizedEmail, correo, StringComparison.Ordinal))
             return false;

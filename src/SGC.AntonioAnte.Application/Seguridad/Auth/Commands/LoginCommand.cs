@@ -1,6 +1,9 @@
 using FluentValidation;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
+using System.Linq;
 using SGC.AntonioAnte.Application.Common.Exceptions;
 using SGC.AntonioAnte.Application.Common.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
@@ -23,8 +26,8 @@ public class LoginCommandValidator : AbstractValidator<LoginCommand>
 {
     public LoginCommandValidator()
     {
-        RuleFor(x => x.Identificacion).NotEmpty().WithMessage("Debe proporcionar la identificación.")
-            .MaximumLength(50).WithMessage("La identificación supera la longitud permitida.");
+        RuleFor(x => x.Identificacion).NotEmpty().WithMessage("Debe proporcionar la cédula o el nombre de usuario.")
+            .MaximumLength(50).WithMessage("La cédula o el nombre de usuario supera la longitud permitida.");
         RuleFor(x => x.Password).NotEmpty().WithMessage("Debe proporcionar la contraseña.")
             .MaximumLength(256).WithMessage("La contraseña supera la longitud permitida.");
     }
@@ -50,7 +53,7 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, InicioMfaResult
     public async Task<InicioMfaResultado> Handle(LoginCommand request, CancellationToken cancellationToken)
     {
         var nombre = request.Identificacion.Trim();
-        var candidato = await _userManager.FindByNameAsync(nombre);
+        var candidato = await ResolverCuentaAsync(_userManager, nombre, cancellationToken);
         if (candidato == null)
         {
             _dummyVerifier.Verificar(request.Password);
@@ -62,7 +65,7 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, InicioMfaResult
         var resultado = await _executor.ExecuteAsync<(InicioMfaResultado? Desafio, Exception? Error)>(
             candidato.Id, async (context, manager, ct) =>
         {
-            var usuario = await manager.FindByNameAsync(nombre);
+            var usuario = await ResolverCuentaAsync(manager, nombre, ct);
             if (usuario == null || usuario.Id != candidato.Id || !await manager.HasPasswordAsync(usuario))
             {
                 _dummyVerifier.Verificar(request.Password);
@@ -115,8 +118,44 @@ public class LoginCommandHandler : IRequestHandler<LoginCommand, InicioMfaResult
         return resultado.Desafio ?? throw CredencialesInvalidas();
     }
 
+    // La cédula y el nombre de usuario tienen espacios de nombres disjuntos.
+    // Nunca buscar por correo ni seleccionar arbitrariamente entre duplicados.
+    internal static async Task<Usuario?> ResolverCuentaAsync(UserManager<Usuario> manager,
+        string identificador, CancellationToken ct)
+    {
+        if (ReglasNombreUsuario.EsIdentificacion(identificador))
+        {
+            var candidatos = await manager.Users.Where(u => u.Identificacion == identificador)
+                .Take(2).ToListAsync(ct);
+            if (candidatos.Count != 1 ||
+                !string.Equals(candidatos[0].Identificacion, identificador, StringComparison.Ordinal))
+                return null;
+            var u = candidatos[0];
+            if (!ReglasNombreUsuario.EsNombrePersistidoValido(u.UserName, u.Identificacion) ||
+                !string.Equals(u.NormalizedUserName, manager.NormalizeName(u.UserName), StringComparison.Ordinal))
+                return null;
+            // La cuenta también debe tener nombre normalizado inequívoco.
+            return await manager.Users.CountAsync(x => x.NormalizedUserName == u.NormalizedUserName, ct) == 1
+                ? u : null;
+        }
+        if (!ReglasNombreUsuario.EsValido(identificador)) return null;
+        var normalizado = manager.NormalizeName(identificador);
+        if (string.IsNullOrWhiteSpace(normalizado)) return null;
+        var usuarios = await manager.Users.Where(x => x.NormalizedUserName == normalizado)
+            .Take(2).ToListAsync(ct);
+        if (usuarios.Count != 1) return null;
+        var candidato = usuarios[0];
+        if (!ReglasNombreUsuario.EsValido(candidato.UserName) ||
+            !string.Equals(manager.NormalizeName(candidato.UserName), normalizado, StringComparison.Ordinal) ||
+            !string.Equals(candidato.NormalizedUserName, normalizado, StringComparison.Ordinal) ||
+            !ReglasNombreUsuario.EsIdentificacion(candidato.Identificacion))
+            return null;
+        return await manager.Users.CountAsync(x => x.Identificacion == candidato.Identificacion, ct) == 1
+            ? candidato : null;
+    }
+
     private static AuthException CredencialesInvalidas() => new(AuthErrorCodes.CredencialesInvalidas,
-        "La identificación o contraseña son incorrectas.", 401);
+        "La cédula, el nombre de usuario o la contraseña son incorrectos.", 401);
 
     private static LoginBloqueadoException CrearExcepcionBloqueo(Usuario usuario)
     {

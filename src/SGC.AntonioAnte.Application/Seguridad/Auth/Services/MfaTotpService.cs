@@ -1,4 +1,5 @@
 using System;
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -312,11 +313,24 @@ public sealed class MfaTotpService
             var base32 = TotpPolicy.Base32(clave);
             var emisor = Uri.EscapeDataString(Emisor);
             // La etiqueta se muestra únicamente en el autenticador del titular.
-            var cuenta = Uri.EscapeDataString(u.Email!);
+            var cuenta = Uri.EscapeDataString(EtiquetaAutenticador(u));
             var uri = $"otpauth://totp/{emisor}:{cuenta}?secret={base32}&issuer={emisor}&algorithm=SHA1&digits=6&period=30";
             return new EnrolamientoTotp(base32, uri, estado.CaducaUtc.Value);
         }
         finally { CryptographicOperations.ZeroMemory(clave); }
+    }
+
+    internal static string EtiquetaAutenticador(Usuario u)
+    {
+        // Las cuentas nuevas tendrán un nombre estable. Mientras tanto,
+        // identificar las heredadas sin mostrar correo ni cédula completa.
+        if (ReglasNombreUsuario.EsValido(u.UserName)) return u.UserName!;
+        var nombre = new string(($"{u.Nombres} {u.Apellidos}").Where(c => !char.IsControl(c) && c != ':').ToArray()).Trim();
+        if (nombre.Length > 60) nombre = nombre[..60].TrimEnd();
+        if (string.IsNullOrWhiteSpace(nombre)) nombre = "Funcionario";
+        var referencia = ReglasNombreUsuario.EsIdentificacion(u.Identificacion)
+            ? u.Identificacion[^4..] : u.Id.ToString("N")[^8..];
+        return $"{nombre} ({referencia})";
     }
 
     private IDataProtector Protector(Guid id) => _protector.CreateProtector(id.ToString("D"));
