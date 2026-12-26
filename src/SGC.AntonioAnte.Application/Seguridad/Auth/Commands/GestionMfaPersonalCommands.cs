@@ -129,7 +129,7 @@ public sealed class GestionMfaPersonalHandler : IRequestHandler<MiPerfilQuery, M
             var lote = await _recuperacion.ConsultarLoteAsync(manager, u, token);
             return new MiPerfilDto
             {
-                Identificacion = u.Identificacion, Nombres = u.Nombres, Apellidos = u.Apellidos,
+                NombreUsuario = u.UserName ?? string.Empty, Identificacion = u.Identificacion, Nombres = u.Nombres, Apellidos = u.Apellidos,
                 Email = u.Email!, Departamento = departamento, Roles = (await manager.GetRolesAsync(u)).ToArray(),
                 CorreoConfirmado = u.EmailConfirmed, MfaActivo = true,
                 CodigosDisponibles = lote.Disponibles, CodigosTotales = lote.Total

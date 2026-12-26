@@ -5,6 +5,7 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Usuarios
     public class UsuarioResponseDto
     {
         public Guid Id { get; set; }
+        public string NombreUsuario { get; set; } = string.Empty;
         public string Identificacion { get; set; } = string.Empty;
         public string Nombres { get; set; } = string.Empty;
         public string Apellidos { get; set; } = string.Empty;

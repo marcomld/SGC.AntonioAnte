@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Identity;
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 using Microsoft.EntityFrameworkCore;
 using SGC.AntonioAnte.Application.Common.Interfaces;
 using SGC.AntonioAnte.Application.Seguridad.Auth.Interfaces;
@@ -17,6 +18,7 @@ namespace SGC.AntonioAnte.Infrastructure.Persistence.Seeders;
 // No contiene contraseñas ni permite elegir un rol privilegiado arbitrario.
 public sealed class DatosPrimerSuperAdmin
 {
+    public string NombreUsuario { get; init; } = string.Empty;
     public string Identificacion { get; init; } = string.Empty;
     public string Nombres { get; init; } = string.Empty;
     public string Apellidos { get; init; } = string.Empty;
@@ -77,11 +79,11 @@ public sealed class SeguridadSeeder
         // Guid provisional no vacío: la relación real se valida bajo bloqueo.
         var validacion = new CreateUsuarioCommandValidator().Validate(
             new CreateUsuarioCommand(identificacion, nombres, apellidos, email,
-                departamentoNuevoId, RolesReservadosPolicy.SuperAdmin));
+                departamentoNuevoId, RolesReservadosPolicy.SuperAdmin, datos.NombreUsuario));
         if (!validacion.IsValid || nombreDepartamento.Length is < 1 or > 100 ||
             nombreDepartamento.Any(char.IsControl) || nombres.Any(char.IsControl) ||
             apellidos.Any(char.IsControl) || email.Any(char.IsControl))
-            throw new InicializacionSeguridadException("Datos de inicialización inválidos. Revise la identificación, nombres, correo y departamento.");
+            throw new InicializacionSeguridadException("Datos de inicialización inválidos. Revise la identificación, nombres, usuario, correo y departamento.");
 
         return _executor.ExecuteAsync(async (context, usuarios, roles, token) =>
         {
@@ -134,7 +136,7 @@ public sealed class SeguridadSeeder
             {
                 Id = usuarioId,
                 Identificacion = identificacion,
-                UserName = identificacion,
+                UserName = ReglasNombreUsuario.Canonico(datos.NombreUsuario),
                 Nombres = nombres,
                 Apellidos = apellidos,
                 Email = email,

@@ -5,6 +5,7 @@ namespace SGC.AntonioAnte.Shared.DTOs.Seguridad.Auth;
 
 public sealed class MiPerfilDto
 {
+    public string NombreUsuario { get; set; } = "";
     public string Identificacion { get; set; } = "";
     public string Nombres { get; set; } = "";
     public string Apellidos { get; set; } = "";

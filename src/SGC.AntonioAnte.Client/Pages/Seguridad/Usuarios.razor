@@ -1,6 +1,8 @@
 @page "/seguridad/usuarios"
 @attribute [Authorize(Policy = Permissions.Usuarios.Lectura, Roles = "AdminSistemas,SuperAdmin")]
 @using System.Threading
+@using SGC.AntonioAnte.Client.Shared
+@using SGC.AntonioAnte.Shared.Validaciones.Seguridad
 @using Microsoft.AspNetCore.Components
 @implements IDisposable
 @using Microsoft.AspNetCore.Authorization
@@ -72,6 +74,8 @@
                             <dl class="mb-0">
                                 <dt class="small text-muted">Identificación</dt>
                                 <dd class="mb-3">@funcionario.Identificacion</dd>
+                                <dt class="text-muted small">Nombre de usuario</dt>
+                                <dd class="mb-3">@funcionario.NombreUsuario</dd>
                                 <dt class="small text-muted">Correo institucional</dt>
                                 <dd class="mb-3 text-break">@(string.IsNullOrWhiteSpace(funcionario.Email) ? "No registrado" : funcionario.Email)</dd>
                                 <dt class="small text-muted">Departamento</dt>
@@ -215,7 +219,7 @@ else
                 <div class="col-12 col-md-4">
                     <label class="form-label text-muted small fw-bold mb-1">Búsqueda General</label>
                     <div class="position-relative">
-                        <input type="text" class="form-control ps-5 py-2" placeholder="Buscar por cédula, nombre o correo..." @bind="busquedaFiltro" @bind:event="oninput" @onkeyup="OnBusquedaKeyUp" />
+                        <input type="text" class="form-control ps-5 py-2" placeholder="Buscar por cédula, usuario, nombre o correo..." @bind="busquedaFiltro" @bind:event="oninput" @onkeyup="OnBusquedaKeyUp" />
                         <i class="bi bi-search position-absolute start-0 top-50 translate-middle-y ms-3 text-muted"></i>
                     </div>
                 </div>
@@ -468,6 +472,16 @@ else
                                     <ValidationMessage For="@(() => modeloCreacion.Apellidos)" class="text-danger small mt-1" />
                                 </div>
                             </div>
+                            <div class="col-12">
+                                <label for="txtNombreUsuario" class="form-label">Nombre de usuario</label>
+                                <div class="input-group">
+                                    <InputTextEnVivo id="txtNombreUsuario" class="form-control" placeholder="nombre.apellido" autocomplete="off"
+                                                     aria-describedby="criterios-usuario" maxlength="40" @bind-Value="modeloCreacion.NombreUsuario" disabled="@procesandoModalCrear" />
+                                    <button type="button" class="btn btn-outline-secondary" @onclick="SugerirNombreUsuario" disabled="@procesandoModalCrear">Sugerir</button>
+                                </div>
+                                <CriteriosValidacion Id="criterios-usuario" Criterios="@ReglasNombreUsuario.Evaluar(modeloCreacion.NombreUsuario)" />
+                                <small class="text-muted">La disponibilidad se comprobará al registrar.</small>
+                            </div>
                             <div class="col-md-6">
                                 <div class="form-floating">
                                     <InputSelect id="ddlDepartamentoCrear" class="form-select" @bind-Value="modeloCreacion.DepartamentoId" disabled="@procesandoModalCrear">
@@ -518,7 +532,7 @@ else
 
                         <div class="d-flex justify-content-end gap-2 mt-4">
                             <button type="button" class="btn btn-light fw-semibold text-muted px-4" @onclick="CerrarModalCrear" disabled="@procesandoModalCrear">Cancelar</button>
-                            <button type="submit" class="btn btn-primary fw-semibold shadow-sm px-4" disabled="@(procesandoModalCrear || !PuedeRegistrarFuncionario)">
+                            <button type="submit" class="btn btn-primary fw-semibold shadow-sm px-4" disabled="@(procesandoModalCrear || !PuedeRegistrarFuncionario || !ReglasNombreUsuario.EsValido(modeloCreacion.NombreUsuario))">
                                 @if (procesandoModalCrear)
                                 {
                                     <span class="spinner-border spinner-border-sm me-1"></span> <span>Guardando...</span>
@@ -1182,9 +1196,21 @@ else
 
     private void CerrarModalCrear() { if (!procesandoModalCrear) mostrarModalCrear = false; }
 
+    private void SugerirNombreUsuario()
+    {
+        static string PrimeraPalabra(string valor) => valor.Trim().Split(' ', System.StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+        static string Letras(string valor) => new string(valor.Normalize(System.Text.NormalizationForm.FormD).ToLowerInvariant()
+            .Where(c => c is >= 'a' and <= 'z').ToArray());
+        var nombre = Letras(PrimeraPalabra(modeloCreacion.Nombres));
+        var apellido = Letras(PrimeraPalabra(modeloCreacion.Apellidos));
+        var sugerencia = nombre + "." + apellido;
+        if (ReglasNombreUsuario.EsValido(sugerencia))
+            modeloCreacion.NombreUsuario = sugerencia;
+    }
+
     private async Task GuardarNuevoFuncionario()
     {
-        if (procesandoModalCrear) return;
+        if (procesandoModalCrear || !ReglasNombreUsuario.EsValido(modeloCreacion.NombreUsuario)) return;
         await ActualizarAccesosAsync();
         esSuperAdmin = accesos.EsSuperAdmin;
         esAdminSistemas = accesos.EsAdminSistemas;

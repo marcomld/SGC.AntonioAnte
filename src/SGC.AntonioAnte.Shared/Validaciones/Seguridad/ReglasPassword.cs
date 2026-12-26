@@ -8,12 +8,14 @@ namespace SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 // política adicional configurada allí.
 public static class ReglasPassword
 {
+    public static bool EsValida(string? password) => password is { Length: <= 256 } && Evaluar(password).All(c => c.Cumplido);
+
     public static IReadOnlyList<CriterioValidacion> Evaluar(string? password)
     {
         var v = password ?? string.Empty;
         return new CriterioValidacion[]
         {
-            new("Entre 8 y 256 caracteres.", v.Length is >= 8 and <= 256),
+            new("Al menos 8 caracteres.", v.Length >= 8),
             new("Una letra mayúscula (A-Z).", v.Any(c => c is >= 'A' and <= 'Z')),
             new("Una letra minúscula (a-z).", v.Any(c => c is >= 'a' and <= 'z')),
             new("Un número (0-9).", v.Any(c => c is >= '0' and <= '9')),

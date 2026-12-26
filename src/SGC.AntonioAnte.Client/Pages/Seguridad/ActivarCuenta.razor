@@ -41,7 +41,6 @@
                 <p>Establece tu contraseña personal. El enlace se validará al confirmar.</p>
                 <EditForm Model="datos" OnValidSubmit="CompletarAsync">
                     <DataAnnotationsValidator />
-                    <ValidationSummary class="text-danger" />
                     <div class="mb-3">
                         <label for="nueva" class="form-label">Nueva contraseña</label>
                         <InputTextEnVivo id="nueva" aria-describedby="requisitos-activacion" class="form-control" type="password" autocomplete="new-password"
@@ -54,7 +53,7 @@
                                @bind="confirmacion" @bind:event="oninput" aria-describedby="coincidencia-activacion" disabled="@procesando" maxlength="256" required />
                         <CriteriosValidacion Id="coincidencia-activacion" Criterios="@(new[] { new CriterioValidacion("Las contraseñas coinciden.", !string.IsNullOrEmpty(confirmacion) && string.Equals(datos.NuevaPassword, confirmacion, StringComparison.Ordinal)) })" />
                     </div>
-                    <button type="submit" class="btn btn-primary w-100" disabled="@procesando">
+                    <button type="submit" class="btn btn-primary w-100" disabled="@(procesando || !PasswordLista)">
                         @(procesando ? "Procesando..." : "Activar cuenta")
                     </button>
                 </EditForm>
@@ -93,6 +92,9 @@
     private string confirmacion = string.Empty;
     private string? mensaje;
     private bool enlaceValido, procesando, exito, completado, limpiar, disposed;
+
+    private bool PasswordLista => ReglasPassword.EsValida(datos.NuevaPassword) &&
+        string.Equals(datos.NuevaPassword, confirmacion, StringComparison.Ordinal);
 
     protected override void OnInitialized()
     {
@@ -166,13 +168,8 @@
 
     private async Task CompletarAsync()
     {
-        if (procesando || disposed || !enlaceValido) return;
+        if (procesando || disposed || !enlaceValido || !PasswordLista) return;
         exito = false; mensaje = null;
-        if (!string.Equals(datos.NuevaPassword, confirmacion, StringComparison.Ordinal))
-        {
-            mensaje = "Las contraseñas no coinciden.";
-            return;
-        }
         procesando = true;
         try
         {

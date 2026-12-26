@@ -1,4 +1,5 @@
 using FluentValidation;
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 using SGC.AntonioAnte.Application.Seguridad.Roles.Policies;
 using SGC.AntonioAnte.Application.Seguridad.Usuarios.Policies;
 using MediatR;
@@ -24,7 +25,8 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
         string Apellidos,
         string Email,
         Guid? DepartamentoId,
-        string RolAsignado
+        string RolAsignado,
+        string NombreUsuario
     ) : IRequest<OperacionResultadoDto>;
 
     // 2. VALIDATOR (FluentValidation + Módulo 10 Cédula Ecuador)
@@ -36,6 +38,9 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                 .NotEmpty().WithMessage("La identificación (Cédula) es totalmente obligatoria.")
                 .Length(10).WithMessage("La cédula ecuatoriana debe contener exactamente 10 dígitos.")
                 .Must(ValidarCedulaEcuatoriana).WithMessage("La identificación ingresada no es una cédula válida para la República del Ecuador.");
+
+            RuleFor(x => x.NombreUsuario)
+                .Must(ReglasNombreUsuario.EsValido).WithMessage("El nombre de usuario no cumple los requisitos de formato.");
 
             RuleFor(x => x.Nombres)
                 .NotEmpty().WithMessage("Los nombres completos del funcionario son obligatorios.")
@@ -176,11 +181,19 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
                     var identificacion =
                         request.Identificacion.Trim();
 
+                    if (!ReglasNombreUsuario.EsValido(request.NombreUsuario))
+                        return OperacionResultadoDto.Fallo("El nombre de usuario no cumple los requisitos de formato.");
+                    var nombreUsuario = ReglasNombreUsuario.Canonico(request.NombreUsuario);
+                    if (await userManager.Users.AsNoTracking().AnyAsync(u => u.Identificacion == identificacion, ct))
+                        return OperacionResultadoDto.Fallo("La identificación ya está registrada.");
+                    if (await userManager.FindByNameAsync(nombreUsuario) != null)
+                        return OperacionResultadoDto.Fallo("El nombre de usuario ya está registrado.");
+
                     var nuevoUsuario = new Usuario
                     {
                         Id = nuevoId,
 
-                        UserName = identificacion,
+                        UserName = nombreUsuario,
 
                         Identificacion = identificacion,
 
@@ -214,7 +227,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Commands
 
                         var mensaje = error?.Code switch
                         {
-                            "DuplicateUserName" => "La identificación ya está registrada.",
+                            "DuplicateUserName" => "El nombre de usuario ya está registrado.",
                             "DuplicateEmail" => "El correo electrónico ya está registrado.",
                             "InvalidEmail" => "El correo electrónico no es válido.",
                             _ => "No se pudo registrar al funcionario."

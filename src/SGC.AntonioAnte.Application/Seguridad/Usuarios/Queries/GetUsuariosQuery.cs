@@ -24,7 +24,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Queries
             if (!string.IsNullOrWhiteSpace(request.Busqueda))
             {
                 var filtro = request.Busqueda.Trim().ToLowerInvariant();
-                query = query.Where(u => u.Identificacion.Contains(filtro) || u.Nombres.ToLower().Contains(filtro) ||
+                query = query.Where(u => u.Identificacion.Contains(filtro) || (u.UserName != null && u.UserName.ToLower().Contains(filtro)) || u.Nombres.ToLower().Contains(filtro) ||
                     u.Apellidos.ToLower().Contains(filtro) || (u.Email != null && u.Email.ToLower().Contains(filtro)));
             }
             if (request.EstadoActivo.HasValue) query = query.Where(u => u.EstadoActivo == request.EstadoActivo.Value);
@@ -59,7 +59,7 @@ namespace SGC.AntonioAnte.Application.Seguridad.Usuarios.Queries
     {
         public static async Task<UsuarioResponseDto> MapearAsync(UserManager<Usuario> manager, Usuario u) => new()
         {
-            Id = u.Id, Identificacion = u.Identificacion, Nombres = u.Nombres, Apellidos = u.Apellidos,
+            Id = u.Id, NombreUsuario = u.UserName ?? string.Empty, Identificacion = u.Identificacion, Nombres = u.Nombres, Apellidos = u.Apellidos,
             Email = u.Email ?? string.Empty, DepartamentoId = u.DepartamentoId,
             NombreDepartamento = u.Departamento?.Nombre ?? "Sin Departamento Asignado", EstadoActivo = u.EstadoActivo,
             EmailConfirmed = u.EmailConfirmed, TienePassword = !string.IsNullOrEmpty(u.PasswordHash),

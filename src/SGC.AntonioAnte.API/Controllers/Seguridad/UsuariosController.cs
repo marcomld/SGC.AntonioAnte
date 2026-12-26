@@ -46,7 +46,7 @@ namespace SGC.AntonioAnte.API.Controllers.Seguridad
         [HttpPost]
         [Authorize(Policy = Permissions.Usuarios.Creacion)]
         public async Task<IActionResult> Registrar([FromBody] CreateUsuarioDto dto, CancellationToken ct)
-            => Responder(await _mediator.Send(new CreateUsuarioCommand(dto.Identificacion, dto.Nombres, dto.Apellidos, dto.Email, dto.DepartamentoId, dto.RolAsignado), ct));
+            => Responder(await _mediator.Send(new CreateUsuarioCommand(dto.Identificacion, dto.Nombres, dto.Apellidos, dto.Email, dto.DepartamentoId, dto.RolAsignado, dto.NombreUsuario), ct));
         [HttpPut("{id:guid}")]
         [Authorize(Policy = Permissions.Usuarios.Edicion)]
         public async Task<IActionResult> Actualizar(Guid id, [FromBody] UpdateUsuarioDto dto, CancellationToken ct)

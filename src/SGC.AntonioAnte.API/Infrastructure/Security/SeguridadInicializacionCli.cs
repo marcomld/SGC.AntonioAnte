@@ -1,3 +1,4 @@
+using SGC.AntonioAnte.Shared.Validaciones.Seguridad;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -93,12 +94,17 @@ public static class SeguridadInicializacionCli
                 var identificacion = Leer("Identificación (cédula)");
                 var nombres = Leer("Nombres");
                 var apellidos = Leer("Apellidos");
+                var nombreUsuario = Leer("Nombre de usuario (4 a 40 caracteres)");
+                if (!ReglasNombreUsuario.EsValido(nombreUsuario))
+                    throw new InicializacionSeguridadException("Nombre de usuario inválido. Use letras sin tildes, números y separadores permitidos.");
+                if (!string.Equals(ReglasNombreUsuario.Canonico(nombreUsuario), Leer("Repita el nombre de usuario").ToLowerInvariant(), StringComparison.Ordinal))
+                    throw new InicializacionSeguridadException("Los nombres de usuario introducidos no coinciden.");
                 var email = Leer("Correo institucional");
                 if (!string.Equals(email, Leer("Repita el correo institucional"), StringComparison.Ordinal))
                     throw new InicializacionSeguridadException("Los correos introducidos no coinciden.");
                 datos = new DatosPrimerSuperAdmin
                 {
-                    Identificacion = identificacion, Nombres = nombres, Apellidos = apellidos,
+                    Identificacion = identificacion, NombreUsuario = nombreUsuario, Nombres = nombres, Apellidos = apellidos,
                     Email = email, Departamento = Leer("Nombre exacto del departamento (se crea solo si el catálogo está vacío)")
                 };
                 Console.WriteLine("La cuenta quedará pendiente de establecer contraseña mediante un enlace de activación.");
